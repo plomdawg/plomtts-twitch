@@ -1,0 +1,14 @@
+node_modules
+dist
+web/node_modules
+web/dist
+public/app
+data
+audio
+.git
+.github
+.githooks
+*.log
+.env
+.env.*
+!.env.example

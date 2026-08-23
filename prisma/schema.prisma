@@ -1,0 +1,424 @@
+// plomtts-twitch — Twitch bits → TTS.
+//
+// Channel-keyed throughout even though v1 serves exactly one channel: adding
+// channel #2 must be a row, not a migration of every query.
+
+generator client {
+  provider = "prisma-client-js"
+  // Generated OUTSIDE node_modules on purpose: the Docker runner stage runs
+  // `npm prune --omit=dev`, which would delete a client generated into
+  // node_modules/.prisma and the container would crash on first query.
+  output        = "../src/generated/prisma"
+  binaryTargets = ["native", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────── Channel ───────────────────────────
+
+/// Four distinct "off" reasons, each needing different UI and a different
+/// repair action. A boolean here is the refactor you pay for later.
+enum ChannelStatus {
+  PENDING // OAuth done, EventSub not yet confirmed
+  ACTIVE // subscriptions enabled, processing events
+  PAUSED // streamer toggled off; subs kept. The one-click rollback lever.
+  REVOKED // Twitch revoked subs or the refresh token died → "reconnect" banner
+  DISABLED // not on the allowlist / admin off
+}
+
+model Channel {
+  id           String        @id @default(cuid())
+  twitchUserId String        @unique
+  login        String        @unique
+  displayName  String
+  profileImageUrl String?
+  status       ChannelStatus @default(PENDING)
+
+  /// IANA zone. NOT optional in practice: a stream running 9pm-3am splits
+  /// across two UTC days, so every "yesterday" stat reads wrong without it.
+  timezone String @default("America/Los_Angeles")
+
+  /// sha256 of the widget token. The raw value is shown once at rotation and
+  /// never stored. tokenPrefix is the 6-char display/audit handle.
+  widgetTokenHash   String?   @unique
+  widgetTokenPrefix String?
+  widgetTokenIssuedAt DateTime?
+  /// Grace window after a rotation — never dead-air a live stream on rotate.
+  widgetPrevTokenHash String?
+  widgetPrevExpiresAt DateTime?
+  widgetLastSeenAt  DateTime?
+  widgetLastSeenIp  String?
+
+  lastEventAt DateTime?
+  isLive      Boolean   @default(false)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  settings      ChannelSettings?
+  tokens        TwitchToken[]
+  subscriptions EventSubSubscription[]
+  messages      Message[]
+  events        EventLog[]
+  dailyStats    DailyStat[]
+  player        ChannelPlayer?
+
+  @@index([status])
+}
+
+enum CostMode {
+  FLAT
+  PER_CHAR
+}
+
+model ChannelSettings {
+  channelId String  @id
+  channel   Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  /// Streamer's master switch, distinct from Channel.status.
+  enabled Boolean @default(true)
+  /// The panic switch: messages land HELD for approval instead of auto-playing.
+  requireApproval Boolean @default(false)
+  queueEnabled    Boolean @default(true)
+
+  // ── cost ──
+  costMode    CostMode @default(FLAT)
+  minBits     Int      @default(100)
+  charsPerBit Float    @default(3)
+
+  // ── text policy ──
+  /// 200 bounds jumpscare length, GPU time, and talk-over duration in one knob.
+  maxChars        Int      @default(200)
+  maxTtsSeconds   Int      @default(60)
+  stripUrls       Boolean  @default(true)
+  collapseRepeats Boolean  @default(true)
+  blockedWords    String[] @default([])
+  blockedUserIds  String[] @default([])
+  allowAnonymous  Boolean  @default(true)
+  useAutoMod      Boolean  @default(true)
+  /// A Twitch API blip silently swallowing paid cheers is worse than one
+  /// message slipping through. Flip per-channel if a stream gets targeted.
+  autoModFailClosed Boolean @default(false)
+
+  // ── voices ──
+  defaultVoiceId      String?
+  allowVoiceSelection Boolean  @default(true)
+  enabledVoiceIds     String[] @default([])
+  /// {"kratos": "Kratos"} — viewer-facing shorthand.
+  voiceAliases Json @default("{}")
+
+  // ── queue / rate ──
+  maxQueueLength     Int     @default(25)
+  maxQueuedPerUser   Int     @default(3)
+  perUserCooldownSec Int     @default(30)
+  globalCooldownSec  Int     @default(0)
+  modBypassCooldown  Boolean @default(true)
+  messageTtlSec      Int     @default(600)
+
+  // ── triggers ──
+  testCommandEnabled Boolean  @default(true)
+  testCommandName    String   @default("!tts")
+  testCommandRoles   String[] @default(["broadcaster", "moderator"])
+
+  // ── presentation ──
+  readUsername     Boolean @default(true)
+  usernameTemplate String  @default("{user} says")
+  volume           Float   @default(1.0)
+  interItemGapMs   Int     @default(350)
+  /// Widget-owned, churny: anchor/pad/maxw/scale/theme/lines/show-flags.
+  /// Validated by zod at the API boundary, not by a migration per knob.
+  overlay Json @default("{}")
+
+  updatedAt DateTime @updatedAt
+}
+
+enum TokenPurpose {
+  BROADCASTER
+  BOT
+}
+
+/// Separate table so ciphertext isn't dragged into every Channel read.
+model TwitchToken {
+  id      String  @id @default(cuid())
+  channelId String
+  channel Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  purpose      TokenPurpose
+  twitchUserId String
+  /// AES-256-GCM, envelope "v1.<iv>.<tag>.<ct>", AAD = "<channelId>:<purpose>".
+  accessTokenEnc  String
+  refreshTokenEnc String
+  scopes          String[]
+  expiresAt       DateTime
+  lastRefreshedAt DateTime @default(now())
+  refreshFailures Int      @default(0)
+  createdAt       DateTime @default(now())
+
+  @@unique([channelId, purpose])
+  @@index([expiresAt])
+}
+
+// ─────────────────────────── Voices ───────────────────────────
+
+/// Drives the whole voice policy. v1 exposes ONLY `fictional` — real people
+/// are absent from the API, not merely toggled off, because a toggle is a
+/// toggle that gets flipped at 2am, and the exposure lands on the streamer.
+enum VoiceRisk {
+  fictional
+  real_public_figure
+  real_private
+  political
+  channel_owner
+  unknown
+}
+
+/// Cached from plomtts GET /voices. NOT optional: that endpoint blocks behind
+/// an in-flight /tts, so hitting it live would hang the voice picker for 45s
+/// mid-generation.
+model Voice {
+  id   String @id // plomtts id — contains spaces and apostrophes
+  slug String @unique // "alanrickman" — the parser's matching key
+  name String
+
+  riskTag VoiceRisk @default(unknown)
+  /// avatar_url is null whenever a voice dir has no png/jpg. The proxy must
+  /// still always return an image — a broken-image icon is visible on stream.
+  avatarPath    String?
+  hasTranscript Boolean   @default(false)
+  audioFormat   String?
+  available     Boolean   @default(true)
+  gain          Float     @default(1.0)
+  lastSeenAt    DateTime  @default(now())
+
+  @@index([available, riskTag])
+}
+
+// ─────────────────────────── Queue ───────────────────────────
+
+enum MessageSource {
+  BITS_USE
+  CHEER
+  CHAT_COMMAND
+  DASHBOARD_TEST
+}
+
+enum MessageStatus {
+  PENDING
+  HELD
+  REJECTED
+  GENERATING
+  READY
+  PLAYING
+  PLAYED
+  SKIPPED
+  FAILED
+  EXPIRED
+}
+
+model Message {
+  id  String @id @default(cuid())
+  /// Total order. createdAt can tie at millisecond resolution under a raid.
+  seq BigInt @default(autoincrement())
+
+  channelId String
+  channel   Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  source  MessageSource
+  /// Twitch event id. Dedup net (delivery is at-least-once even over WS after
+  /// a reconnect + Helix backfill). NULLs don't collide in Postgres.
+  eventId String?
+
+  requesterUserId      String?
+  requesterLogin       String?
+  requesterDisplayName String?
+  isAnonymous          Boolean @default(false)
+  isModerator          Boolean @default(false)
+  isBroadcaster        Boolean @default(false)
+  bits                 Int     @default(0)
+
+  /// Exactly what Twitch sent, for moderation appeals.
+  rawText String @db.Text
+  /// Normalized + clamped text actually handed to plomtts, and spoken.
+  text          String  @db.Text
+  voiceId       String?
+  voiceExplicit Boolean @default(false)
+  truncated     Boolean @default(false)
+
+  status          MessageStatus @default(PENDING)
+  rejectionReason String?
+  attempts        Int           @default(0)
+  notBefore       DateTime?
+  error           String?
+
+  // generation lease
+  lockedBy String?
+  lockedAt DateTime?
+
+  // playback lease (widget)
+  leaseOwner     String?
+  leaseSeq       Int       @default(0)
+  leaseExpiresAt DateTime?
+  playedMs       Int       @default(0)
+
+  audioId String?
+  audio   AudioAsset? @relation(fields: [audioId], references: [id], onDelete: SetNull)
+  /// Denormalized so history still renders after the asset is evicted.
+  durationSec Float?
+  /// 128-bit random; the widget fetches audio by this, never by a path.
+  mediaKey String? @unique
+
+  /// Nulled by the retention job at 30d; the row survives for aggregates.
+  redactedAt          DateTime?
+  createdAt           DateTime  @default(now())
+  generationStartedAt DateTime?
+  readyAt             DateTime?
+  playStartedAt       DateTime?
+  finishedAt          DateTime?
+  expiresAt           DateTime
+
+  @@unique([channelId, eventId])
+  @@index([channelId, status, seq]) // the queue read
+  @@index([status, lockedAt]) // generation-lease reaper
+  @@index([status, leaseExpiresAt]) // playback-lease reaper
+  @@index([status, notBefore]) // claim-next with backoff
+  @@index([channelId, requesterUserId, createdAt]) // per-user cooldown
+  @@index([channelId, createdAt]) // history + retention prune
+}
+
+/// One row per channel: the playback floor. Prevents two OBS sources (or a
+/// stray preview tab) from double-playing onto the stream.
+model ChannelPlayer {
+  channelId  String   @id
+  channel    Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  owner      String // widget clientId
+  acquiredAt DateTime @default(now())
+  expiresAt  DateTime
+
+  @@index([expiresAt])
+}
+
+model AudioAsset {
+  /// sha256(voiceId ␟ normalizedText ␟ TTS_PARAM_VERSION)
+  id          String   @id
+  voiceId     String
+  path        String // "ab/cd/<hash>.mp3" under AUDIO_DIR
+  bytes       Int
+  durationSec Float
+  normalized  Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  lastUsedAt  DateTime @default(now())
+  useCount    Int      @default(1)
+
+  messages Message[]
+
+  @@index([lastUsedAt]) // LRU eviction
+}
+
+// ─────────────────────────── Twitch plumbing ───────────────────────────
+
+model EventSubSubscription {
+  id        String  @id // Twitch subscription id
+  channelId String
+  channel   Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  type      String
+  version   String
+  status    String // enabled | authorization_revoked | user_removed | ...
+  condition Json
+  sessionId String?
+
+  createdAt    DateTime  @default(now())
+  verifiedAt   DateTime?
+  revokedAt    DateTime?
+  revokeReason String?
+
+  @@unique([channelId, type, version])
+  @@index([status])
+}
+
+// ─────────────────────────── Observability ───────────────────────────
+
+/// Append-only analytics spine. NEVER updated, never deleted before retention.
+/// Deliberately decoupled from Message: messages get redacted on a 30-day
+/// clock, but these must survive to answer "how did June compare to March".
+///
+/// HARD RULE: no free text, no viewer login, no message body. Only a stable
+/// numeric Twitch user id (for unique counts) and bounded enum-ish values.
+model EventLog {
+  id         BigInt   @id @default(autoincrement())
+  occurredAt DateTime @default(now())
+  /// Closed vocabulary, enforced in code so adding one isn't a migration.
+  type      String  @db.VarChar(64)
+  channelId String?
+  channel   Channel? @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  /// Twitch NUMERIC user id. Not the login. The only viewer-linked column,
+  /// and the one nulled on an erasure request.
+  actorId   String?  @db.VarChar(32)
+  messageId String?  @db.VarChar(32)
+  /// Bits, seconds, bytes — meaning depends on `type`.
+  value   Decimal? @db.Decimal(14, 3)
+  /// Bounded dimensions only: voice, outcome, reason, source, action.
+  props   Json?
+  release String?  @db.VarChar(40)
+
+  @@index([channelId, type, occurredAt])
+  @@index([occurredAt])
+  @@index([channelId, occurredAt, actorId])
+}
+
+/// Nightly rollup so the streamer dashboard never scans EventLog. Every
+/// dashboard number becomes a lookup over at most 365 rows. Has no actor
+/// column at all, so it is safe to keep forever.
+model DailyStat {
+  channelId String
+  channel   Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  /// Channel-LOCAL day, computed with Channel.timezone.
+  day DateTime @db.Date
+
+  messagesQueued  Int     @default(0)
+  messagesPlayed  Int     @default(0)
+  messagesFailed  Int     @default(0)
+  messagesSkipped Int     @default(0)
+  bitsTotal       Int     @default(0)
+  uniqueCheerers  Int     @default(0)
+  ttsSecondsTotal Decimal @default(0) @db.Decimal(12, 3)
+  cacheHits       Int     @default(0)
+  cacheMisses     Int     @default(0)
+  liveSeconds     Int     @default(0)
+  /// {"Kratos": 12} — bounded by voice count, one row read for "top voices".
+  voiceCounts Json?
+
+  @@id([channelId, day])
+}
+
+// ─────────────────────────── Sessions ───────────────────────────
+
+model Session {
+  /// sha256(cookie value). A DB leak must not hand over live sessions.
+  tokenHash    String   @id
+  twitchUserId String
+  login        String
+  displayName  String
+  isAdmin      Boolean  @default(false)
+  csrfToken    String
+  userAgent    String?
+  ip           String?
+  createdAt    DateTime @default(now())
+  lastSeenAt   DateTime @default(now())
+  expiresAt    DateTime
+
+  @@index([twitchUserId])
+  @@index([expiresAt])
+}
+
+model OAuthState {
+  state        String   @id
+  codeVerifier String
+  redirectTo   String?
+  createdAt    DateTime @default(now())
+  expiresAt    DateTime
+
+  @@index([expiresAt])
+}
