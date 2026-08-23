@@ -1,0 +1,36 @@
+# ─── Secrets ───────────────────────────────────────────────────────────────
+# The parent monorepo's .gitignore does NOT apply here — a submodule is its own
+# git repo with its own index. This file is the only thing standing between a
+# stray token and a public repo. Do not remove entries.
+.env
+.env.*
+!.env.example
+
+# ─── Runtime state ─────────────────────────────────────────────────────────
+# All runtime data belongs in the PRIVATE parent (services/plomtts-twitch/data/)
+# and is bind-mounted in. Anything matching these under src/ is a mistake:
+# a dev database here would contain the broadcaster's Twitch refresh token.
+data/
+audio/
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+*.mp3
+*.wav
+
+# ─── Build output ──────────────────────────────────────────────────────────
+node_modules/
+dist/
+build/
+public/app/
+src/generated/
+*.tsbuildinfo
+coverage/
+.vite/
+
+# ─── Misc ──────────────────────────────────────────────────────────────────
+*.log
+.DS_Store
+.idea/
+.vscode/

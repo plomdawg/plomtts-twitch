@@ -1,0 +1,30 @@
+# gitleaks config for plomtts-twitch (PUBLIC repo).
+# Run via the pre-commit hook, `make check-secrets`, and CI.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "twitch-client-secret"
+description = "Twitch application client secret (30-char lowercase alnum)"
+regex = '''(?i)twitch[_-]?client[_-]?secret\s*[:=]\s*['"]?([a-z0-9]{30})['"]?'''
+tags = ["twitch", "secret"]
+
+[[rules]]
+id = "twitch-oauth-token"
+description = "Twitch OAuth access/refresh token"
+regex = '''(?i)(oauth:[a-z0-9]{30}|twitch[_-]?(access|refresh)[_-]?token\s*[:=]\s*['"]?[a-z0-9]{30,})'''
+tags = ["twitch", "secret"]
+
+[[rules]]
+id = "plomtts-widget-token"
+description = "plomtts-twitch widget token"
+regex = '''wgt_[0-9A-HJKMNP-TV-Z]{26}'''
+tags = ["widget", "secret"]
+
+[allowlist]
+description = "Documentation placeholders and example files"
+paths = ['''\.env\.example$''', '''(^|/)README\.md$''', '''(^|/)docs/''']
+regexes = [
+  '''wgt_7F3QK8ZM2XVB0NRDT94YHCJP6A''',
+  '''(?i)(your|example|placeholder|changeme|xxx+|\.\.\.)''',
+]

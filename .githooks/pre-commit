@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Block secrets from reaching this PUBLIC repo.
+# Enabled per clone with:  git config core.hooksPath .githooks
+set -uo pipefail
+
+fail() { echo "❌ pre-commit: $*" >&2; exit 1; }
+
+# 1) Never commit a real .env, a database, or generated audio.
+while IFS= read -r f; do
+  [ -z "$f" ] && continue
+  case "$f" in
+    .env.example) ;;
+    .env|.env.*)  fail "refusing to commit '$f' (secrets)";;
+    *.db|*.sqlite|*.sqlite3|*.mp3|*.wav)
+                  fail "refusing to commit runtime artifact '$f'";;
+    data/*|audio/*)
+                  fail "refusing to commit '$f' — runtime state lives in the private parent";;
+  esac
+done < <(git diff --cached --name-only --diff-filter=ACM)
+
+# 2) gitleaks on the staged diff, if available.
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks protect --staged --redact --config .gitleaks.toml \
+    || fail "gitleaks found a secret in the staged diff"
+else
+  echo "⚠️  gitleaks not installed — staged-diff secret scan skipped."
+  echo "    install: https://github.com/gitleaks/gitleaks"
+fi
+exit 0
