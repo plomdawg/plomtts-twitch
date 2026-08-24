@@ -104,13 +104,16 @@ export function CopyButton({ value, label = "Copy" }: { value: string; label?: s
  * streamer to go and check.
  */
 export function OverlayPanel({
-  widget, scale, onScale, preview, onPreview,
+  widget, scale, onScale, preview, onPreview, voices, voiceId, onVoiceId,
 }: {
   widget: WidgetPresence | null;
   scale: number;
   onScale: (v: number) => void;
   preview: PreviewState | null;
   onPreview: (on: boolean) => void;
+  voices: Voice[];
+  voiceId: string;
+  onVoiceId: (v: string) => void;
 }) {
   const vp = widget?.viewport ?? null;
   const [left, setLeft] = useState<string>("");
@@ -131,6 +134,12 @@ export function OverlayPanel({
   }, [preview?.on, preview?.until]);
 
   const on = Boolean(preview?.on);
+  // The SERVER's resolved pick, not the dropdown: with "Random" selected the
+  // dropdown cannot know which voice was chosen, and that is the one thing the
+  // streamer wants to read off this panel.
+  const previewVoiceName = preview?.voiceId
+    ? voices.find((v) => v.id === preview.voiceId)?.name ?? preview.voiceId
+    : null;
 
   return (
     <div className="space-y-3 rounded-2xl border border-line bg-card p-5">
@@ -185,6 +194,23 @@ export function OverlayPanel({
             )}
           </div>
         </div>
+      </div>
+
+      {/*
+        Same lifted selection the test message uses, so the sample card speaks
+        in the voice you are working with rather than an arbitrary one. Changing
+        it while the preview is on re-rolls immediately; picking "Random" gets a
+        fresh voice each time the toggle is switched on.
+      */}
+      <div className="flex items-center gap-3">
+        <VoicePicker voices={voices} voiceId={voiceId} onVoiceId={onVoiceId} className="flex-1" />
+        <span className="w-28 shrink-0 text-right text-xs text-muted">
+          {on
+            ? previewVoiceName
+              ? `speaking as ${previewVoiceName}`
+              : "picking a voice…"
+            : "preview voice"}
+        </span>
       </div>
 
       <div className="flex items-center gap-3">
@@ -259,29 +285,47 @@ function BitsStat({
 
 /* ── Test message ───────────────────────────────────────────── */
 
-/** Sentinel for the Random option. Not a voice id, never sent to the server. */
-const RANDOM_VOICE = "__random__";
+/**
+ * Sentinel for the Random option. Not a voice id — the server treats any
+ * unrecognised value as "pick one at random", so it needs no special case
+ * there, and resolving it client-side for the test panel means the queue row
+ * names the voice that actually spoke.
+ */
+export const RANDOM_VOICE = "__random__";
 
-export function TestPanel({ voices, onSent }: { voices: Voice[]; onSent: () => void }) {
+/** The voice picker, shared by the test message and the overlay preview. */
+export function VoicePicker({
+  voices, voiceId, onVoiceId, className = "",
+}: {
+  voices: Voice[];
+  voiceId: string;
+  onVoiceId: (v: string) => void;
+  className?: string;
+}) {
+  return (
+    <select
+      aria-label="Voice"
+      value={voiceId}
+      onChange={(e) => onVoiceId(e.target.value)}
+      className={`rounded-lg border border-line bg-bg px-3 py-2 text-sm outline-none focus:border-accent/60 ${className}`}
+    >
+      <option value={RANDOM_VOICE}>Random voice</option>
+      {voices.map((v) => (
+        <option key={v.id} value={v.id}>{v.name}</option>
+      ))}
+    </select>
+  );
+}
+
+export function TestPanel({
+  voices, voiceId, onVoiceId, onSent,
+}: {
+  voices: Voice[];
+  voiceId: string;
+  onVoiceId: (v: string) => void;
+  onSent: () => void;
+}) {
   const [text, setText] = useState("");
-  /**
-   * Defaults to Random, which is a constant — so there is no initialisation
-   * race left to lose.
-   *
-   * This was `voices[0]?.id ?? ""`, which captured `voices` on TestPanel's
-   * first render. App.tsx fetches /api/auth/me and /api/voices in parallel and
-   * mounts the dashboard as soon as `me` resolves, so whenever `me` won the
-   * race this initialised to "" and stayed there — while the <select> still
-   * displayed the first voice's name, because a value matching no option
-   * renders as option 0. The server treats "" as falsy and drops the voice
-   * prefix, so you picked Alan Rickman, pressed Speak, and heard whatever
-   * ingest's fallback landed on, with nothing anywhere explaining it.
-   *
-   * There is deliberately no "channel default" option: ChannelSettings
-   * .defaultVoiceId is null and has no way to be set, so that entry would
-   * resolve to ingest's arbitrary `voices[0]` fallback and mean nothing.
-   */
-  const [voiceId, setVoiceId] = useState(RANDOM_VOICE);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -322,16 +366,7 @@ export function TestPanel({ voices, onSent }: { voices: Voice[]; onSent: () => v
         </p>
       </div>
       <div className="flex flex-wrap gap-2">
-        <select
-          value={voiceId}
-          onChange={(e) => setVoiceId(e.target.value)}
-          className="rounded-lg border border-line bg-bg px-3 py-2 text-sm outline-none focus:border-accent/60"
-        >
-          <option value={RANDOM_VOICE}>Random voice</option>
-          {voices.map((v) => (
-            <option key={v.id} value={v.id}>{v.name}</option>
-          ))}
-        </select>
+        <VoicePicker voices={voices} voiceId={voiceId} onVoiceId={onVoiceId} />
         <input
           value={text}
           onChange={(e) => setText(e.target.value)}

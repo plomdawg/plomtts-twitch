@@ -83,7 +83,12 @@ export interface Viewport {
   w: number; h: number; dpr: number; obs: boolean; obsVersion: string | null;
 }
 
-export interface PreviewState { on: boolean; until: number | null }
+export interface PreviewState {
+  on: boolean;
+  until: number | null;
+  /** Resolved voice the sample card speaks in; null when preview is off. */
+  voiceId?: string | null;
+}
 
 export interface WidgetPresence {
   connected: boolean;

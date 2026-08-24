@@ -110,7 +110,13 @@ export interface ParseContext {
   voices: VoiceCandidate[];
   /** slug -> voice id. Keys are re-slugified defensively; unknown ids are ignored. */
   aliases: Record<string, string>;
-  defaultVoiceId: string | null;
+  /**
+   * Used when the input names no voice. Named "fallback", not "default",
+   * because the caller supplies a fresh RANDOM pick per message — an unprefixed
+   * cheer is meant to be a surprise voice, not a house voice. This function
+   * stays pure: the randomness lives in the caller.
+   */
+  fallbackVoiceId: string | null;
 }
 
 export interface ParsedCheer {
@@ -287,7 +293,7 @@ export function parseVoiceAndText(input: string, ctx: ParseContext): ParsedCheer
 
   if (whole.length === 0) {
     return {
-      voiceId: ctx.defaultVoiceId,
+      voiceId: ctx.fallbackVoiceId,
       text: "",
       voiceExplicit: false,
       parseResult: "unparseable",
@@ -295,7 +301,7 @@ export function parseVoiceAndText(input: string, ctx: ParseContext): ParsedCheer
   }
 
   const fallback: ParsedCheer = {
-    voiceId: ctx.defaultVoiceId,
+    voiceId: ctx.fallbackVoiceId,
     text: whole,
     voiceExplicit: false,
     parseResult: "no_voice_default",

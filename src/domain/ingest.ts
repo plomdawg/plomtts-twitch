@@ -1,4 +1,5 @@
 import { prisma } from "../db.js";
+import { pickRandom } from "../tts/voices.js";
 import { env } from "../env.js";
 import { logger } from "../log/logger.js";
 import { withMessage, log } from "../log/context.js";
@@ -174,7 +175,21 @@ export async function ingest(
   const parsed = parseVoiceAndText(norm.text, {
     voices,
     aliases: (s.voiceAliases as Record<string, string>) ?? {},
-    defaultVoiceId: s.defaultVoiceId ?? voices[0]?.id ?? null,
+    /**
+     * No voice named ⇒ a fresh random voice, per message.
+     *
+     * This was `s.defaultVoiceId ?? voices[0]?.id`, and since defaultVoiceId is
+     * null with no way to set it, every unprefixed cheer fell to `voices[0]` —
+     * from a findMany with NO orderBy, so it was whatever Postgres returned
+     * first. That is not a default, it is an arbitrary voice that silently
+     * changes as the catalogue changes. Random is both honest about what is
+     * happening and better on stream.
+     *
+     * defaultVoiceId is deliberately not consulted here. It remains in use for
+     * the worker's voice-not-found fallback, where a stable substitute is what
+     * you want.
+     */
+    fallbackVoiceId: pickRandom(voices)?.id ?? null,
   });
   if (!parsed.voiceId) return reject("voice_unavailable", input.rawText);
 

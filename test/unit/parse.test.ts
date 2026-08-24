@@ -35,7 +35,7 @@ const ALIASES: Record<string, string> = {
   ghost: "Nonexistent Voice",
 };
 
-const CTX: ParseContext = { voices: VOICES, aliases: ALIASES, defaultVoiceId: "Default" };
+const CTX: ParseContext = { voices: VOICES, aliases: ALIASES, fallbackVoiceId: "Default" };
 
 const CHEERMOTE_PREFIXES = ["Cheer", "Kappa", "Corgo"];
 
@@ -281,14 +281,14 @@ describe("parseVoiceAndText — degenerate input", () => {
   });
 
   it("returns a null voice when there is no default configured", () => {
-    const ctx: ParseContext = { voices: VOICES, aliases: {}, defaultVoiceId: null };
+    const ctx: ParseContext = { voices: VOICES, aliases: {}, fallbackVoiceId: null };
     const got = parse("hello there", ctx);
     expect(got.voiceId).toBeNull();
     expect(got.text).toBe("hello there");
   });
 
   it("survives an empty voice list", () => {
-    const ctx: ParseContext = { voices: [], aliases: {}, defaultVoiceId: "Default" };
+    const ctx: ParseContext = { voices: [], aliases: {}, fallbackVoiceId: "Default" };
     expect(parse("Kratos: hi", ctx)).toEqual({
       voiceId: "Default",
       text: "Kratos: hi",

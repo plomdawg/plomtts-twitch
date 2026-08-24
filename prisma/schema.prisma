@@ -141,6 +141,11 @@ model ChannelSettings {
   /// in OBS without spending bits. A TIMESTAMP, not a boolean, so it cannot be
   /// left switched on over a live stream — it lapses on its own.
   previewUntil DateTime? @db.Timestamptz(3)
+  /// Voice the sample card speaks in. Resolved ONCE when preview is switched
+  /// on — a "Random" selection is turned into a concrete id there — so the
+  /// card keeps the same voice across the widget reloads a streamer triggers
+  /// while resizing the OBS source. Null means "pick one now".
+  previewVoiceId String?
 
   /// Widget-owned, churny: anchor/pad/maxw/scale/theme/lines/show-flags.
   /// Validated by zod at the API boundary, not by a migration per knob.

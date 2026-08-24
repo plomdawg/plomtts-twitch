@@ -87,3 +87,26 @@ export async function listSelectableVoices(): Promise<PublicVoice[]> {
     avatarUrl: `/api/voices/${encodeURIComponent(v.id)}/avatar`,
   }));
 }
+
+/** Uniform pick from an already-fetched list. Null on an empty list. */
+export function pickRandom<T>(items: T[]): T | null {
+  if (items.length === 0) return null;
+  return items[Math.floor(Math.random() * items.length)]!;
+}
+
+/**
+ * Uniform random pick over the selectable catalogue.
+ *
+ * Fetches ids and picks in JS rather than `ORDER BY random()`: the catalogue is
+ * a few dozen rows, and this keeps the available/hidden filter in exactly one
+ * place instead of duplicating it into raw SQL where a future edit could miss
+ * it and start offering a private voice.
+ */
+export async function randomSelectableVoice(): Promise<{ id: string; name: string } | null> {
+  return pickRandom(
+    await prisma.voice.findMany({
+      where: { available: true, hidden: false },
+      select: { id: true, name: true },
+    }),
+  );
+}

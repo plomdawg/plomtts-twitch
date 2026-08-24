@@ -7,6 +7,7 @@ import { randomToken } from "../twitch/crypto.js";
 import { bus, type BusEvent } from "../realtime/bus.js";
 import { absPath } from "../tts/store.js";
 import { recordEvent } from "../analytics/events.js";
+import { randomSelectableVoice } from "../tts/voices.js";
 import { channelLabel } from "../metrics/labels.js";
 import { widgetLastHeartbeat, widgetPlayback, queueWait } from "../metrics/registry.js";
 import { PROTOCOL_VERSION, type WidgetItem, type WidgetSettings } from "../contracts/index.js";
@@ -69,13 +70,14 @@ function dropConn(channelId: string, connId: string): void {
  */
 export async function buildPreviewItem(channelId: string): Promise<WidgetItem> {
   const settings = await prisma.channelSettings.findUnique({ where: { channelId } });
-  const wanted = settings?.defaultVoiceId ?? null;
+  // previewVoiceId is resolved once at toggle-on, so this only READS it — it
+  // must not reroll, or every widget reload during positioning would change the
+  // voice under the streamer. `hidden: false` re-checked in case a voice became
+  // private after the toggle. Null (or a since-hidden voice) picks one now.
+  const wanted = settings?.previewVoiceId ?? null;
   const voice =
-    (wanted ? await prisma.voice.findUnique({ where: { id: wanted } }) : null) ??
-    (await prisma.voice.findFirst({
-      where: { available: true, hidden: false },
-      orderBy: { name: "asc" },
-    }));
+    (wanted ? await prisma.voice.findFirst({ where: { id: wanted, hidden: false } }) : null) ??
+    (await randomSelectableVoice());
   return {
     id: "preview",
     author: "YourViewer",
@@ -88,14 +90,16 @@ export async function buildPreviewItem(channelId: string): Promise<WidgetItem> {
   };
 }
 
-export async function previewState(channelId: string): Promise<{ on: boolean; until: number | null }> {
+export async function previewState(
+  channelId: string,
+): Promise<{ on: boolean; until: number | null; voiceId: string | null }> {
   const s = await prisma.channelSettings.findUnique({
     where: { channelId },
-    select: { previewUntil: true },
+    select: { previewUntil: true, previewVoiceId: true },
   });
   const until = s?.previewUntil ?? null;
   const on = Boolean(until && until.getTime() > Date.now());
-  return { on, until: on ? until!.getTime() : null };
+  return { on, until: on ? until!.getTime() : null, voiceId: on ? s?.previewVoiceId ?? null : null };
 }
 
 export function widgetViewport(channelId: string): Viewport | null {

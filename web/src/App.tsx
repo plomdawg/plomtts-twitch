@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type Me, type Voice, type Status, type QueueItem, type WidgetPresence, type Stats, type PreviewState } from "./api";
-import { WidgetPanel, TestPanel, QueuePanel, HistoryPanel, QueueControls, BitsPanel, OverlayPanel } from "./panels";
+import { WidgetPanel, TestPanel, QueuePanel, HistoryPanel, QueueControls, BitsPanel, OverlayPanel, RANDOM_VOICE } from "./panels";
 
 const CHEER_EXAMPLE = "cheer100 Kratos: hey it's me, kratos";
 
@@ -224,6 +224,13 @@ function Dashboard({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [scale, setScale] = useState(1);
   const [preview, setPreview] = useState<PreviewState | null>(null);
+  /**
+   * One voice selection, shared by the test message and the overlay preview.
+   * RANDOM_VOICE is a constant, so there is no initialisation race against the
+   * /api/voices fetch — the old per-panel state defaulted to voices[0] and lost
+   * that race whenever /api/auth/me resolved first.
+   */
+  const [voiceId, setVoiceId] = useState(RANDOM_VOICE);
   const scaleTimer = useRef<number | undefined>(undefined);
   // A silently-swallowed fetch error is why an empty queue looked "normal"
   // while /api/queue was 500ing on every poll. Never hide a failing poll again.
@@ -285,17 +292,31 @@ function Dashboard({
 
   useEffect(() => () => window.clearTimeout(scaleTimer.current), []);
 
-  async function togglePreview(on: boolean) {
+  async function sendPreview(on: boolean, voice: string) {
+    // Optimistic, but WITHOUT a voiceId: only the server knows what "Random"
+    // resolved to, and guessing here would flash the wrong name on the panel.
     setPreview({ on, until: on ? Date.now() + 15 * 60_000 : null }); // optimistic
     try {
       const r = await api<PreviewState>("/api/overlay/preview", {
         method: "POST",
-        body: JSON.stringify({ on }),
+        body: JSON.stringify({ on, voiceId: voice }),
       });
       setPreview(r);
     } finally {
       refresh();
     }
+  }
+
+  const togglePreview = (on: boolean) => void sendPreview(on, voiceId);
+
+  /**
+   * Changing the voice while the preview is up re-rolls the card immediately —
+   * that is the whole point of honouring the dropdown. While it is off we only
+   * remember the choice; switching on is what resolves it.
+   */
+  function changeVoice(v: string) {
+    setVoiceId(v);
+    if (preview?.on) void sendPreview(true, v);
   }
 
   async function act(id: string, path: string) {
@@ -374,8 +395,17 @@ function Dashboard({
 
       <div className="grid gap-4 lg:grid-cols-2">
         <WidgetPanel url={widgetUrl} />
-        <TestPanel voices={voices} onSent={refresh} />
-        <OverlayPanel widget={widget} scale={scale} onScale={changeScale} preview={preview} onPreview={togglePreview} />
+        <TestPanel voices={voices} voiceId={voiceId} onVoiceId={changeVoice} onSent={refresh} />
+        <OverlayPanel
+          widget={widget}
+          scale={scale}
+          onScale={changeScale}
+          preview={preview}
+          onPreview={togglePreview}
+          voices={voices}
+          voiceId={voiceId}
+          onVoiceId={changeVoice}
+        />
       </div>
 
       <section className="space-y-3">

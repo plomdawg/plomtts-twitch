@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { prisma } from "../db.js";
 import type { Prisma } from "../generated/prisma/index.js";
 import { requireSession, requireCsrf } from "../plugins/session.js";
-import { listSelectableVoices, syncVoices } from "../tts/voices.js";
+import { listSelectableVoices, syncVoices, randomSelectableVoice } from "../tts/voices.js";
 import { gate } from "../tts/gate.js";
 import { probeBackend } from "../tts/client.js";
 import { env } from "../env.js";
@@ -204,7 +204,7 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
    * forgotten and sit on a live broadcast; this lapses on its own. It also
    * survives the widget reloads the streamer triggers while resizing.
    */
-  app.post<{ Body: { on?: boolean; minutes?: number } }>(
+  app.post<{ Body: { on?: boolean; minutes?: number; voiceId?: string } }>(
     "/api/overlay/preview",
     { preHandler: [requireSession, requireCsrf] },
     async (req, reply) => {
@@ -218,9 +218,32 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
       const minutes = Math.min(60, Math.max(1, Number(req.body?.minutes ?? 15)));
       const until = on ? new Date(Date.now() + minutes * 60_000) : null;
 
+      /**
+       * Resolve the voice HERE, once, on the way in.
+       *
+       * The dashboard sends whatever its voice dropdown holds. A concrete id is
+       * honoured if it is still selectable; anything else — the "Random"
+       * sentinel, an unknown id, a voice that has since gone hidden — becomes a
+       * fresh random pick. Resolving at toggle-on rather than at render time is
+       * what makes "a new random each time you switch it on" true while keeping
+       * the card stable across the widget reloads that resizing an OBS source
+       * causes.
+       *
+       * No 400 for an unrecognised id: this is a positioning aid, and showing
+       * some voice always beats erroring out of a preview.
+       */
+      const requested = typeof req.body?.voiceId === "string" ? req.body.voiceId : "";
+      const explicit = requested
+        ? await prisma.voice.findFirst({
+            where: { id: requested, available: true, hidden: false },
+            select: { id: true },
+          })
+        : null;
+      const previewVoiceId = on ? explicit?.id ?? (await randomSelectableVoice())?.id ?? null : null;
+
       await prisma.channelSettings.update({
         where: { channelId: channel.id },
-        data: { previewUntil: until },
+        data: { previewUntil: until, previewVoiceId },
       });
       bus.broadcast(channel.id, {
         type: "preview",
@@ -233,7 +256,7 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
         channelId: channel.id,
         props: { action: on ? "preview_on" : "preview_off" },
       });
-      return { on, until: until?.getTime() ?? null };
+      return { on, until: until?.getTime() ?? null, voiceId: previewVoiceId };
     },
   );
 
