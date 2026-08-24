@@ -16,7 +16,11 @@ import { createSession, destroySession, requireCsrf } from "../plugins/session.j
 const STATE_TTL_MS = 10 * 60_000;
 
 export default async function authRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/api/auth/twitch/login", async (req, reply) => {
+  app.get(
+    "/api/auth/twitch/login",
+    // Inserts an OAuthState row per call, swept only hourly.
+    { config: { rateLimit: { max: 15, timeWindow: "1 minute" } } },
+    async (req, reply) => {
     if (!isTwitchConfigured()) {
       return reply.code(503).send({ error: "twitch_not_configured" });
     }
@@ -30,7 +34,8 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
       },
     });
     return reply.redirect(authorizeUrl(state), 302);
-  });
+    },
+  );
 
   app.get("/api/auth/twitch/callback", async (req, reply) => {
     const q = req.query as { code?: string; state?: string; error?: string; error_description?: string };

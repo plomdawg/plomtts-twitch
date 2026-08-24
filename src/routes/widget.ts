@@ -202,7 +202,13 @@ export default async function widgetRoutes(app: FastifyInstance): Promise<void> 
    * the stream. A memorable /widget/<login> is worth more than a secret that
    * protects nothing and has to be managed.
    */
-  app.post<{ Body: { login?: string; viewport?: Partial<Viewport> } }>("/api/widget/session", async (req, reply) => {
+  app.post<{ Body: { login?: string; viewport?: Partial<Viewport> } }>(
+    "/api/widget/session",
+    // Writes a Channel row and an EventLog row per call. A widget opens one
+    // session on boot and one per reconnect, so 20/min is far above any honest
+    // use and still bounds the write amplification.
+    { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } },
+    async (req, reply) => {
     const login = String(req.body?.login ?? "").trim().toLowerCase();
     if (!login) return reply.code(400).send({ error: "missing_login" });
 
@@ -258,7 +264,8 @@ export default async function widgetRoutes(app: FastifyInstance): Promise<void> 
         interItemGapMs: channel.settings?.interItemGapMs ?? 350,
       }),
     };
-  });
+  },
+  );
 
   /** SSE. A doorbell, not a delivery truck. */
   app.get("/api/widget/stream", { preHandler: requireWidget }, async (req, reply) => {

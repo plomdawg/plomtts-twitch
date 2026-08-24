@@ -36,7 +36,19 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
   app.post(
     "/api/voices/refresh",
     { preHandler: [requireSession, requireCsrf] },
-    async () => syncVoices(),
+    async (req, reply) => {
+      // Authenticated is not authorized. Anyone can complete the Twitch OAuth
+      // flow, and this endpoint enters the shared plomtts gate — the one door
+      // in front of the server that also drives the house's voice assistant.
+      // Every other route here authorizes incidentally by resolving the
+      // caller's own channel; this one had no lookup at all.
+      const channel = await prisma.channel.findUnique({
+        where: { twitchUserId: req.session!.twitchUserId },
+        select: { id: true },
+      });
+      if (!channel) return reply.code(404).send({ error: "no_channel" });
+      return syncVoices();
+    },
   );
 
   /**
@@ -45,7 +57,16 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
    * monogram so a voice dir without a png still looks intentional.
    */
   app.get<{ Params: { voiceId: string } }>("/api/voices/:voiceId/avatar", async (req, reply) => {
-    const voice = await prisma.voice.findUnique({ where: { id: req.params.voiceId } });
+    // `hidden: false` is NOT optional here. This route is unauthenticated, and
+    // hiddenVoices.ts names its entries in a PUBLIC repo with the comment that
+    // they are private people who did not sign up for a Twitch audience — so
+    // the ids needed to request them are published. The filter is applied in
+    // listSelectableVoices() and in the parser's candidate set; this was the
+    // one place it was missed, and it served their photo to anyone who asked.
+    // A hidden voice now falls through to the monogram like any unknown id.
+    const voice = await prisma.voice.findFirst({
+      where: { id: req.params.voiceId, hidden: false },
+    });
     if (voice?.avatarPath) {
       const img = await getAvatar(voice.id, voice.avatarPath);
       if (img) {

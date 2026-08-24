@@ -1,5 +1,6 @@
 import Fastify, { type FastifyInstance, type FastifyBaseLogger } from "fastify";
 import fastifyStatic from "@fastify/static";
+import rateLimit from "@fastify/rate-limit";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { readFile } from "node:fs/promises";
@@ -51,6 +52,36 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   await app.register(metricsHttpPlugin);
   await app.register(sessionPlugin);
+
+  /**
+   * Rate limiting. @fastify/rate-limit has been a dependency since the first
+   * commit and was never registered, so every unauthenticated endpoint was
+   * unmetered — including POST /api/widget/session, which writes a Channel row
+   * per call, and GET /api/auth/twitch/login, which inserts an OAuthState row
+   * per call.
+   *
+   * The global ceiling is generous on purpose. req.ip is the CLOUDFLARE EDGE
+   * address, not the visitor: trustProxy is "127.0.0.1" (Caddy), and Caddy has
+   * no trusted_proxies for the Cloudflare ranges, so the walk stops at a CF
+   * datacenter IP. Every visitor therefore shares a bucket with every other
+   * visitor behind the same edge node. That makes this a total-volume backstop
+   * rather than per-visitor fairness — the right trade until Caddy is taught
+   * CF-Connecting-IP, because the alternative is throttling the streamer's own
+   * dashboard. The tight buckets live on the specific routes that allocate.
+   *
+   * Loopback is exempt so the container healthcheck and service-monitor can
+   * never be 429'd into a false outage. Those arrive without an XFF header, so
+   * their req.ip really is 127.0.0.1; anything through Caddy is not.
+   */
+  await app.register(rateLimit, {
+    global: true,
+    max: 600,
+    timeWindow: "1 minute",
+    allowList: ["127.0.0.1", "::1"],
+    // Do not add rate-limit headers to every response; they leak the policy and
+    // are noise on an overlay fetch.
+    addHeadersOnExceeding: { "x-ratelimit-limit": false, "x-ratelimit-remaining": false, "x-ratelimit-reset": false },
+  });
 
   registerHealthRoute(app);
   app.get("/api/version", async () => ({
