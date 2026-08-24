@@ -28,10 +28,30 @@ const PLAY_GRACE_MS = 1_500;
 const FALLBACK_PLAY_MS = 12_000;
 
 let timer: NodeJS.Timeout | null = null;
+/**
+ * setInterval does not wait for an async body, so two ticks could overlap on a
+ * slow database — and the guarded claim below does NOT save us, because the two
+ * ticks race on DIFFERENT rows. Interleaving: tick A reads "nothing playing",
+ * finds READY row 1 and claims it; tick B reads "nothing playing" before A's
+ * update commits, but runs its READY lookup after it, so it finds row 2 and
+ * claims that. Two PLAYING rows, two `play` events, two overlapping clips out
+ * of one OBS source — the double audio the deleted ChannelPlayer lease existed
+ * to prevent. advance() then picks one of the two arbitrarily (findFirst, no
+ * orderBy) and the other waits for the reaper.
+ */
+let ticking = false;
 
 export function startPlayer(): void {
   if (timer) return;
-  timer = setInterval(() => void tick().catch((err) => logger.error({ err }, "player tick failed")), TICK_MS);
+  timer = setInterval(() => {
+    if (ticking) return; // a tick already in flight; skip rather than overlap
+    ticking = true;
+    void tick()
+      .catch((err) => logger.error({ err }, "player tick failed"))
+      .finally(() => {
+        ticking = false;
+      });
+  }, TICK_MS);
   timer.unref();
   logger.info("broadcast player started");
 }
@@ -39,6 +59,9 @@ export function startPlayer(): void {
 export function stopPlayer(): void {
   if (timer) clearInterval(timer);
   timer = null;
+  // Reset, or stopping mid-tick would leave the guard latched and a later
+  // startPlayer() in the same process would never advance the queue again.
+  ticking = false;
 }
 
 async function tick(): Promise<void> {
