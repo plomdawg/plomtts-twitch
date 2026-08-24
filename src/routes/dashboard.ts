@@ -428,8 +428,24 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
       });
       const priority = (top._max.priority ?? 0) + 1;
 
-      await prisma.message.update({
-        where: { id: msg.id },
+      /**
+       * Guarded, and restricted to rows that are actually FINISHED.
+       *
+       * This was a bare update() on a row fetched at any status, which made
+       * two bad things reachable. Replaying a PLAYING row nulled its audioId
+       * and mediaKey and set it PENDING, so advance() then saw nothing playing
+       * and immediately started the NEXT message over the audio still running
+       * in the browser — double audio on a live stream, which is exactly what
+       * the deleted ChannelPlayer lease used to prevent. Replaying a
+       * GENERATING row orphaned the in-flight GPU pass, because markReady()'s
+       * `where status = GENERATING` then matched nothing and its return value
+       * is never checked.
+       *
+       * REJECTED is deliberately excluded: replaying it would launder a
+       * message past moderation, which is what an approve route is for.
+       */
+      const bumped = await prisma.message.updateMany({
+        where: { id: msg.id, status: { in: ["PLAYED", "SKIPPED", "FAILED", "EXPIRED"] } },
         data: {
           // Always regenerate. Audio is no longer content-addressed or reused,
           // so a replay is a genuinely new take rather than the same clip —
@@ -445,6 +461,9 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
           error: null,
         },
       });
+      if (bumped.count === 0) {
+        return reply.code(409).send({ error: "not_replayable", status: msg.status });
+      }
       bus.broadcast(channel.id, { type: "wake", reason: "bumped" });
       bus.broadcast(channel.id, { type: "queue-changed" });
       recordEvent({ type: "dashboard.action", channelId: channel.id, props: { action: "replay" } });

@@ -242,10 +242,14 @@ async function handleFailure(
     const settings = await prisma.channelSettings.findUnique({ where: { channelId: msg.channelId } });
     if (settings?.defaultVoiceId && settings.defaultVoiceId !== voiceId) {
       log().warn({ voiceId, fallback: settings.defaultVoiceId }, "voice missing — retrying with default");
-      await prisma.message.update({
-        where: { id: msg.id },
+      // Guarded like every other transition here: an unguarded update would
+      // un-skip a message a moderator had just killed, or resurrect one the
+      // reaper had already expired, while we were awaiting the voice lookup.
+      const moved = await prisma.message.updateMany({
+        where: { id: msg.id, status: "GENERATING" },
         data: { status: "PENDING", voiceId: settings.defaultVoiceId, lockedBy: null, lockedAt: null },
       });
+      if (moved.count === 0) log().info("voice fallback skipped — message already moved on");
       return;
     }
     await fail(msg, "voice_not_found", err.message);
