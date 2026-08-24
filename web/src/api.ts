@@ -53,6 +53,15 @@ export interface Status {
   version: string;
 }
 
+export interface Stats {
+  isLive: boolean;
+  sessionKnown: boolean;
+  sessionStartedAt: string | null;
+  session: { bits: number; messages: number };
+  today: { bits: number; messages: number };
+  lifetime: { bits: number; messages: number };
+}
+
 export interface QueueItem {
   id: string;
   status: string;
@@ -65,6 +74,9 @@ export interface QueueItem {
   truncated: boolean;
   durationSec: number | null;
   createdAt: string;
+  finishedAt?: string | null;
+  playAttempts?: number;
+  priority?: number;
 }
 
 export interface WidgetPresence {

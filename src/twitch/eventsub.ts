@@ -162,7 +162,16 @@ export class EventSubClient {
         if (subType === "stream.online" || subType === "stream.offline") {
           const live = subType === "stream.online";
           channelLive.set({ channel: channelLabel(this.channelLogin) }, live ? 1 : 0);
-          await prisma.channel.update({ where: { id: this.channelId }, data: { isLive: live } }).catch(() => undefined);
+          await prisma.channel
+            .update({
+              where: { id: this.channelId },
+              // Stamp the session start on going live so "this session" stats
+              // measure an actual stream rather than an arbitrary window.
+              data: live
+                ? { isLive: true, streamSessionStartedAt: new Date() }
+                : { isLive: false },
+            })
+            .catch(() => undefined);
           recordEvent({ type: live ? "stream.online" : "stream.offline", channelId: this.channelId });
           return;
         }

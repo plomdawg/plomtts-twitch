@@ -9,6 +9,7 @@ import { recordEvent } from "../analytics/events.js";
 import { VOICE_RISK } from "../tts/voiceRisk.js";
 import { getAvatar } from "../tts/avatars.js";
 import { mintWidgetToken, widgetPresence } from "./widget.js";
+import { newMediaKey } from "../tts/store.js";
 import { ingest } from "../domain/ingest.js";
 import { bus } from "../realtime/bus.js";
 
@@ -109,7 +110,7 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
         channelId: channel.id,
         status: { in: ["PENDING", "HELD", "GENERATING", "READY", "PLAYING"] },
       },
-      orderBy: { seq: "asc" },
+      orderBy: [{ priority: "desc" }, { seq: "asc" }],
       take: 50,
       // Explicit select, NOT the whole row: Message.seq is a BigInt and
       // JSON.stringify throws on it, which made this endpoint 500 on every
@@ -119,6 +120,7 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
         id: true, status: true, text: true, voiceId: true, bits: true,
         requesterDisplayName: true, isAnonymous: true, rejectionReason: true,
         truncated: true, durationSec: true, createdAt: true, playAttempts: true,
+        finishedAt: true, priority: true,
       },
     });
     return { items };
@@ -200,6 +202,198 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
         bits: 0,
         rawText: prefixed,
       });
+    },
+  );
+
+  /** Past messages — played, skipped, failed, expired, rejected. */
+  app.get<{ Querystring: { limit?: string } }>(
+    "/api/history",
+    { preHandler: requireSession },
+    async (req, reply) => {
+      const channel = await prisma.channel.findUnique({
+        where: { twitchUserId: req.session!.twitchUserId },
+        select: { id: true },
+      });
+      if (!channel) return reply.code(404).send({ error: "no_channel" });
+      const limit = Math.min(100, Math.max(1, Number(req.query.limit ?? 50)));
+      const items = await prisma.message.findMany({
+        where: {
+          channelId: channel.id,
+          status: { in: ["PLAYED", "SKIPPED", "FAILED", "EXPIRED", "REJECTED"] },
+        },
+        orderBy: { seq: "desc" },
+        take: limit,
+        select: {
+          id: true, status: true, text: true, voiceId: true, bits: true,
+          requesterDisplayName: true, isAnonymous: true, rejectionReason: true,
+          truncated: true, durationSec: true, createdAt: true, playAttempts: true,
+          finishedAt: true, priority: true,
+        },
+      });
+      return { items };
+    },
+  );
+
+  /**
+   * Bits: this session, today, and lifetime.
+   *
+   * "Session" means since the channel last went live. When we have never seen a
+   * stream.online we report sessionKnown:false rather than inventing a window —
+   * a number the streamer cannot reconcile is worse than no number.
+   */
+  app.get("/api/stats", { preHandler: requireSession }, async (req, reply) => {
+    const channel = await prisma.channel.findUnique({
+      where: { twitchUserId: req.session!.twitchUserId },
+      select: { id: true, lifetimeBits: true, streamSessionStartedAt: true, isLive: true },
+    });
+    if (!channel) return reply.code(404).send({ error: "no_channel" });
+
+    const since = channel.streamSessionStartedAt;
+    const dayStart = new Date();
+    dayStart.setHours(0, 0, 0, 0);
+
+    const [sessionAgg, todayAgg, allAgg] = await Promise.all([
+      since
+        ? prisma.message.aggregate({
+            where: { channelId: channel.id, createdAt: { gte: since } },
+            _sum: { bits: true },
+            _count: { _all: true },
+          })
+        : Promise.resolve(null),
+      prisma.message.aggregate({
+        where: { channelId: channel.id, createdAt: { gte: dayStart } },
+        _sum: { bits: true },
+        _count: { _all: true },
+      }),
+      prisma.message.aggregate({
+        where: { channelId: channel.id },
+        _sum: { bits: true },
+        _count: { _all: true },
+      }),
+    ]);
+
+    return {
+      isLive: channel.isLive,
+      sessionKnown: Boolean(since),
+      sessionStartedAt: since,
+      session: { bits: sessionAgg?._sum.bits ?? 0, messages: sessionAgg?._count._all ?? 0 },
+      today: { bits: todayAgg._sum.bits ?? 0, messages: todayAgg._count._all },
+      lifetime: {
+        // The counter is authoritative; the sum is a cross-check that will
+        // drift low once old rows are pruned.
+        bits: Math.max(channel.lifetimeBits, allAgg._sum.bits ?? 0),
+        messages: allAgg._count._all,
+      },
+    };
+  });
+
+  /** Pause / resume queue processing. The streamer's kill switch. */
+  app.post<{ Body: { enabled?: boolean } }>(
+    "/api/queue/enabled",
+    { preHandler: [requireSession, requireCsrf] },
+    async (req, reply) => {
+      const channel = await prisma.channel.findUnique({
+        where: { twitchUserId: req.session!.twitchUserId },
+        select: { id: true },
+      });
+      if (!channel) return reply.code(404).send({ error: "no_channel" });
+      const enabled = Boolean(req.body?.enabled);
+      await prisma.channelSettings.update({
+        where: { channelId: channel.id },
+        data: { queueEnabled: enabled },
+      });
+      // Tell the widget immediately: on resume it should look for work rather
+      // than wait for its next idle poll.
+      bus.broadcast(channel.id, enabled ? { type: "wake", reason: "resumed" } : { type: "queue-changed" });
+      recordEvent({
+        type: "dashboard.action",
+        channelId: channel.id,
+        actorId: req.session!.twitchUserId,
+        props: { action: enabled ? "resume" : "pause" },
+      });
+      return { queueEnabled: enabled };
+    },
+  );
+
+  /** Skip the currently playing / next queued item. */
+  app.post<{ Params: { id: string } }>(
+    "/api/messages/:id/skip",
+    { preHandler: [requireSession, requireCsrf] },
+    async (req, reply) => {
+      const channel = await prisma.channel.findUnique({
+        where: { twitchUserId: req.session!.twitchUserId },
+        select: { id: true },
+      });
+      if (!channel) return reply.code(404).send({ error: "no_channel" });
+      const n = await prisma.message.updateMany({
+        where: {
+          id: req.params.id,
+          channelId: channel.id,
+          status: { in: ["PENDING", "HELD", "GENERATING", "READY", "PLAYING"] },
+        },
+        // Bumping leaseSeq is what actually stops a widget mid-clip: its next
+        // heartbeat fails the leaseSeq check and returns 409, which reaches it
+        // even if its SSE stream is dead.
+        data: { status: "SKIPPED", finishedAt: new Date(), leaseSeq: { increment: 1 }, leaseOwner: null, leaseExpiresAt: null },
+      });
+      bus.broadcast(channel.id, { type: "control", action: "skip", itemId: req.params.id, nonce: String(Date.now()) });
+      bus.broadcast(channel.id, { type: "queue-changed" });
+      recordEvent({ type: "message.skipped", channelId: channel.id, messageId: req.params.id, props: { by: "streamer" } });
+      return { skipped: n.count };
+    },
+  );
+
+  /**
+   * Replay: put a finished message back at the FRONT of the queue.
+   *
+   * Audio is content-addressed, so if the asset still exists this is instant
+   * and costs no GPU. If it was evicted we requeue as PENDING and regenerate.
+   */
+  app.post<{ Params: { id: string } }>(
+    "/api/messages/:id/replay",
+    { preHandler: [requireSession, requireCsrf] },
+    async (req, reply) => {
+      const channel = await prisma.channel.findUnique({
+        where: { twitchUserId: req.session!.twitchUserId },
+        select: { id: true },
+      });
+      if (!channel) return reply.code(404).send({ error: "no_channel" });
+
+      const msg = await prisma.message.findFirst({
+        where: { id: req.params.id, channelId: channel.id },
+        include: { audio: true },
+      });
+      if (!msg) return reply.code(404).send({ error: "not_found" });
+      if (msg.redactedAt) return reply.code(410).send({ error: "redacted" });
+
+      const top = await prisma.message.aggregate({
+        where: { channelId: channel.id, status: { in: ["PENDING", "HELD", "GENERATING", "READY", "PLAYING"] } },
+        _max: { priority: true },
+      });
+      const priority = (top._max.priority ?? 0) + 1;
+      const hasAudio = Boolean(msg.audio);
+
+      await prisma.message.update({
+        where: { id: msg.id },
+        data: {
+          status: hasAudio ? "READY" : "PENDING",
+          priority,
+          // Fresh TTL, and reset the playback counters so a replay is not
+          // instantly refused by the convergence guard.
+          expiresAt: new Date(Date.now() + 10 * 60_000),
+          playAttempts: 0,
+          playedMs: 0,
+          finishedAt: null,
+          error: null,
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          ...(hasAudio ? { mediaKey: newMediaKey() } : { audioId: null, attempts: 0 }),
+        },
+      });
+      bus.broadcast(channel.id, { type: "wake", reason: "bumped" });
+      bus.broadcast(channel.id, { type: "queue-changed" });
+      recordEvent({ type: "dashboard.action", channelId: channel.id, props: { action: "replay" } });
+      return { replayed: true, regenerating: !hasAudio, priority };
     },
   );
 

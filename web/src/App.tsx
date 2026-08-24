@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { api, type Me, type Voice, type Status, type QueueItem, type WidgetPresence } from "./api";
-import { WidgetPanel, TestPanel, QueuePanel } from "./panels";
+import { api, type Me, type Voice, type Status, type QueueItem, type WidgetPresence, type Stats } from "./api";
+import { WidgetPanel, TestPanel, QueuePanel, HistoryPanel, QueueControls, BitsPanel } from "./panels";
 
 const CHEER_EXAMPLE = "cheer100 Kratos: hello chat";
 
@@ -81,10 +81,9 @@ function Shell({
       <footer className="mx-auto max-w-5xl px-5 pb-10 text-[11px] text-muted">
         {status && (
           <>
-            build <span className="font-mono">{status.version}</span> ·{" "}
+            build <span className="font-mono">{status.version}</span>
           </>
         )}
-        bits go to the streamer through Twitch — this service never touches money
       </footer>
     </div>
   );
@@ -221,8 +220,13 @@ function Dashboard({
 }) {
   const ch = me.channel!;
   const [queue, setQueue] = useState<QueueItem[]>([]);
+  const [history, setHistory] = useState<QueueItem[]>([]);
+  const [stats, setStats] = useState<Stats | null>(null);
   const [widgetConfigured, setWidgetConfigured] = useState(false);
   const [widget, setWidget] = useState<WidgetPresence | null>(null);
+  const [queueEnabled, setQueueEnabled] = useState(true);
+  const [toggling, setToggling] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
   // A silently-swallowed fetch error is why an empty queue looked "normal"
   // while /api/queue was 500ing on every poll. Never hide a failing poll again.
   const [queueError, setQueueError] = useState<string | null>(null);
@@ -231,8 +235,14 @@ function Dashboard({
     api<{ items: QueueItem[] }>("/api/queue")
       .then((r) => { setQueue(r.items); setQueueError(null); })
       .catch((e) => setQueueError(e?.message ?? "request failed"));
-    api<{ channel: { widgetConfigured: boolean }; widget: WidgetPresence }>("/api/channel")
-      .then((r) => { setWidgetConfigured(r.channel.widgetConfigured); setWidget(r.widget); })
+    api<{ items: QueueItem[] }>("/api/history?limit=30").then((r) => setHistory(r.items)).catch(() => {});
+    api<Stats>("/api/stats").then(setStats).catch(() => {});
+    api<{ channel: { widgetConfigured: boolean }; settings: { queueEnabled: boolean }; widget: WidgetPresence }>("/api/channel")
+      .then((r) => {
+        setWidgetConfigured(r.channel.widgetConfigured);
+        setWidget(r.widget);
+        setQueueEnabled(r.settings.queueEnabled);
+      })
       .catch(() => {});
   };
 
@@ -241,6 +251,27 @@ function Dashboard({
     const t = setInterval(refresh, 3000);
     return () => clearInterval(t);
   }, []);
+
+  async function toggleQueue(next: boolean) {
+    setToggling(true);
+    setQueueEnabled(next); // optimistic; the poll reconciles
+    try {
+      await api("/api/queue/enabled", { method: "POST", body: JSON.stringify({ enabled: next }) });
+    } finally {
+      setToggling(false);
+      refresh();
+    }
+  }
+
+  async function act(id: string, path: string) {
+    setBusyId(id);
+    try {
+      await api(`/api/messages/${id}/${path}`, { method: "POST", body: JSON.stringify({}) });
+    } finally {
+      setBusyId(null);
+      refresh();
+    }
+  }
 
   return (
     <div className="space-y-8">
@@ -252,28 +283,32 @@ function Dashboard({
           <h1 className="text-xl font-semibold tracking-tight">{ch.displayName}</h1>
           <div className="text-xs text-muted">twitch.tv/{ch.login}</div>
         </div>
-        <span
-          className={`ml-auto rounded-full border px-3 py-1 text-xs ${
-            ch.status === "ACTIVE"
-              ? "border-ok/30 bg-ok/10 text-ok"
-              : "border-warn/30 bg-warn/10 text-warn"
-          }`}
-        >
-          {ch.status.toLowerCase()}
-        </span>
+        <div className="ml-auto flex items-center gap-2">
+          {stats?.isLive && (
+            <span className="flex items-center gap-1.5 rounded-full border border-danger/40 bg-danger/10 px-2.5 py-1 text-[11px] text-danger">
+              <span className="size-1.5 rounded-full bg-danger dot-live" /> live
+            </span>
+          )}
+          <span
+            className={`rounded-full border px-3 py-1 text-xs ${
+              ch.status === "ACTIVE"
+                ? "border-ok/30 bg-ok/10 text-ok"
+                : "border-warn/30 bg-warn/10 text-warn"
+            }`}
+          >
+            {ch.status.toLowerCase()}
+          </span>
+        </div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <BitsPanel stats={stats} />
+
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <Stat label="In queue" value={String(queue.length)} hint="waiting or playing" />
         <Stat
           label="OBS widget"
-          value={widget?.connected ? (widget.count > 1 ? `${widget.count}` : "on") : "off"}
+          value={widget?.connected ? (widget.count > 1 ? String(widget.count) : "on") : "off"}
           hint={widget?.connected ? "connected and listening" : "not connected"}
-        />
-        <Stat
-          label="Voices"
-          value={String(status?.voices.selectable ?? voices.length)}
-          hint="chat can pick these"
         />
         <Stat
           label="GPU politeness"
@@ -283,23 +318,16 @@ function Dashboard({
       </div>
 
       {widget && !widget.connected && (
-        <div
-          className={`rounded-2xl border p-4 ${
-            widget.starving
-              ? "border-danger/40 bg-danger/10"
-              : "border-warn/30 bg-warn/10"
-          }`}
-        >
+        <div className={`rounded-2xl border p-4 ${widget.starving ? "border-danger/40 bg-danger/10" : "border-warn/30 bg-warn/10"}`}>
           <div className="flex items-start gap-3">
             <span className="mt-0.5 size-2 shrink-0 rounded-full bg-current opacity-70" />
             <div className="text-sm leading-relaxed">
               <strong className="font-semibold">No OBS widget connected.</strong>{" "}
               {widget.starving ? (
                 <>
-                  {widget.readyWaiting} message
-                  {widget.readyWaiting === 1 ? " is" : "s are"} generated and waiting, but nothing
-                  is connected to play {widget.readyWaiting === 1 ? "it" : "them"}. Add the browser
-                  source below to OBS.
+                  {widget.readyWaiting} message{widget.readyWaiting === 1 ? " is" : "s are"} generated
+                  and waiting, but nothing is connected to play{" "}
+                  {widget.readyWaiting === 1 ? "it" : "them"}. Add the browser source below to OBS.
                 </>
               ) : (
                 <>Nothing will be audible until you add the browser source below to OBS.</>
@@ -315,14 +343,27 @@ function Dashboard({
       </div>
 
       <section className="space-y-3">
-        <SectionTitle title="Queue" hint={queue.length ? `${queue.length} items` : undefined} />
+        <div className="flex items-center gap-3">
+          <SectionTitle title="Queue" hint={queue.length ? `${queue.length} waiting` : undefined} />
+          <QueueControls enabled={queueEnabled} onToggle={toggleQueue} busy={toggling} />
+        </div>
         {queueError ? (
           <div className="rounded-2xl border border-danger/40 bg-danger/10 p-4 text-sm">
             Couldn’t load the queue: <span className="font-mono text-xs">{queueError}</span>
           </div>
         ) : (
-          <QueuePanel items={queue} />
+          <QueuePanel
+            items={queue}
+            onSkip={(id) => act(id, "skip")}
+            onReplay={(id) => act(id, "replay")}
+            busyId={busyId}
+          />
         )}
+      </section>
+
+      <section className="space-y-3">
+        <SectionTitle title="History" hint={history.length ? `last ${history.length}` : undefined} />
+        <HistoryPanel items={history} onReplay={(id) => act(id, "replay")} busyId={busyId} />
       </section>
 
       <section className="space-y-3">
@@ -337,7 +378,7 @@ function Dashboard({
 
 function SectionTitle({ title, hint }: { title: string; hint?: string }) {
   return (
-    <div className="flex items-baseline gap-3">
+    <div className="flex flex-1 items-baseline gap-3">
       <h2 className="text-[13px] font-semibold uppercase tracking-[0.14em] text-muted">{title}</h2>
       {hint && <span className="text-xs text-muted/70">{hint}</span>}
       <div className="ml-1 h-px flex-1 bg-line" />

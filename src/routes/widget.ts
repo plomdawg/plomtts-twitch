@@ -19,43 +19,71 @@ const SESSION_TTL_MS = 12 * 3_600_000;
  * Live widget presence, per channel.
  *
  * This is the single most important operational fact for a streamer: a message
- * can be perfectly generated and still never make a sound, because nothing is
- * connected to play it. Without surfacing this, "nothing happened" is
- * indistinguishable from "it's broken".
+ * can be perfectly generated and still never make a sound because nothing is
+ * connected to play it. Without it, "nothing happened" is indistinguishable
+ * from "it's broken".
  *
- * Keyed by clientId so two OBS sources are counted separately, and stamped so a
- * suspended tab holding a dead socket open still ages out.
+ * The OPEN SSE CONNECTION is the liveness signal — not a timestamp. The first
+ * version stamped a time on connect and on heartbeat, but heartbeats only fire
+ * while an item is PLAYING, so an idle-but-connected widget aged out after 20s
+ * and the dashboard wrongly reported "no widget connected". The connection set
+ * is authoritative; `lastPingAt` only ages out a half-open socket whose close
+ * event never fired, and it is refreshed by the 15s keepalive write, which
+ * throws on a dead socket.
  */
-const presence = new Map<string, Map<string, number>>();
+interface WidgetConn {
+  clientId: string;
+  connectedAt: number;
+  lastPingAt: number;
+}
+const connections = new Map<string, Map<string, WidgetConn>>();
 
-function touchPresence(channelId: string, clientId: string): void {
-  let m = presence.get(channelId);
-  if (!m) presence.set(channelId, (m = new Map()));
-  m.set(clientId, Date.now());
+function addConn(channelId: string, connId: string, clientId: string): void {
+  let m = connections.get(channelId);
+  if (!m) connections.set(channelId, (m = new Map()));
+  m.set(connId, { clientId, connectedAt: Date.now(), lastPingAt: Date.now() });
 }
 
-function dropPresence(channelId: string, clientId: string): void {
-  presence.get(channelId)?.delete(clientId);
+function pingConn(channelId: string, connId: string): void {
+  const c = connections.get(channelId)?.get(connId);
+  if (c) c.lastPingAt = Date.now();
+}
+
+function dropConn(channelId: string, connId: string): void {
+  connections.get(channelId)?.delete(connId);
 }
 
 export function widgetPresence(channelId: string, staleMs: number): {
   connected: boolean;
   count: number;
   lastSeenMsAgo: number | null;
+  connectedForMs: number | null;
 } {
-  const m = presence.get(channelId);
-  if (!m || m.size === 0) return { connected: false, count: 0, lastSeenMsAgo: null };
+  const m = connections.get(channelId);
+  if (!m || m.size === 0) return { connected: false, count: 0, lastSeenMsAgo: null, connectedForMs: null };
   const now = Date.now();
-  let live = 0;
+  // Two and a half missed keepalives (ping is every 15s). The socket close
+  // handler is the primary signal and fires immediately; this only catches a
+  // half-open socket whose close never arrived, so it should be tight enough
+  // that the dashboard does not claim "connected" for a minute after OBS shuts.
+  const cutoff = Math.max(staleMs, 40_000);
+  let count = 0;
   let newest = 0;
-  for (const [cid, ts] of m) {
-    if (now - ts > staleMs) m.delete(cid);
+  let oldestConnect = Infinity;
+  for (const [id, c] of m) {
+    if (now - c.lastPingAt > cutoff) m.delete(id);
     else {
-      live++;
-      newest = Math.max(newest, ts);
+      count++;
+      newest = Math.max(newest, c.lastPingAt);
+      oldestConnect = Math.min(oldestConnect, c.connectedAt);
     }
   }
-  return { connected: live > 0, count: live, lastSeenMsAgo: newest ? now - newest : null };
+  return {
+    connected: count > 0,
+    count,
+    lastSeenMsAgo: newest ? now - newest : null,
+    connectedForMs: Number.isFinite(oldestConnect) ? now - oldestConnect : null,
+  };
 }
 
 /** widget session id -> channel. In-memory: a restart just re-exchanges. */
@@ -184,18 +212,44 @@ export default async function widgetRoutes(app: FastifyInstance): Promise<void> 
     send("hello", { channelId });
 
     const { clientId } = widgetOf(req);
-    touchPresence(channelId, clientId);
+    const connId = randomToken(8);
+    addConn(channelId, connId, clientId);
     const off = bus.subscribe(channelId, (e: BusEvent) => send(e.type, e));
     // A NAMED ping, not a `: comment` line — comments fire no JS event, so a
     // client stall watchdog would never be reset by them.
-    const hb = setInterval(() => send("ping", {}), 15_000);
+    const hb = setInterval(() => {
+      // A NAMED ping, not a `: comment` line — comments fire no JS event, so a
+      // client stall watchdog would never be reset by them. The write also
+      // doubles as the liveness probe.
+      if (reply.raw.destroyed || reply.raw.writableEnded) {
+        clearInterval(hb);
+        dropConn(channelId, connId);
+        return;
+      }
+      try {
+        send("ping", {});
+        pingConn(channelId, connId);
+      } catch {
+        clearInterval(hb);
+        dropConn(channelId, connId);
+      }
+    }, 15_000);
 
-    req.raw.on("close", () => {
+    let torndown = false;
+    const teardown = () => {
+      if (torndown) return;
+      torndown = true;
       clearInterval(hb);
       off();
-      dropPresence(channelId, clientId);
+      dropConn(channelId, connId);
       recordEvent({ type: "widget.disconnected", channelId });
-    });
+    };
+    // Listen on both halves: depending on how the peer goes away (browser
+    // close, proxy timeout, network drop) only one of these may fire.
+    req.raw.on("close", teardown);
+    req.raw.on("aborted", teardown);
+    reply.raw.on("close", teardown);
+    reply.raw.on("error", teardown);
     return reply;
   });
 
@@ -243,7 +297,7 @@ export default async function widgetRoutes(app: FastifyInstance): Promise<void> 
             -- Convergence guard: an item whose audio the browser cannot play
             -- would otherwise be re-claimed in a tight loop forever.
             AND q."playAttempts" < ${env.TTS_MAX_ATTEMPTS}
-          ORDER BY q.seq ASC LIMIT 1 FOR UPDATE SKIP LOCKED
+          ORDER BY q.priority DESC, q.seq ASC LIMIT 1 FOR UPDATE SKIP LOCKED
        )
       RETURNING m.id, m.text, m."voiceId", m."durationSec", m."mediaKey",
                 m."requesterDisplayName", m."isAnonymous", m."leaseSeq", m."audioId", m."createdAt"`;
@@ -286,7 +340,6 @@ export default async function widgetRoutes(app: FastifyInstance): Promise<void> 
       const expires = new Date(Date.now() + env.LEASE_TTL_MS);
 
       widgetLastHeartbeat.set({ channel: channelLabel("") }, Date.now() / 1000);
-      touchPresence(channelId, clientId);
       await prisma.channelPlayer.updateMany({
         where: { channelId, owner: clientId },
         data: { expiresAt: expires },

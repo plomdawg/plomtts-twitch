@@ -192,6 +192,12 @@ export async function ingest(
   if (!msg) return { status: "duplicate" };
 
   bitsTotal.inc({ channel: ch }, input.bits);
+  if (input.bits > 0) {
+    // Monotonic counter so the lifetime figure survives message pruning.
+    await prisma.channel
+      .update({ where: { id: channelId }, data: { lifetimeBits: { increment: input.bits } } })
+      .catch(() => undefined);
+  }
   messagesTotal.inc({ channel: ch, source: input.source, outcome: "queued", reason: "" });
   recordEvent({
     type: "message.received", channelId, actorId: input.requesterUserId, messageId: msg.id,

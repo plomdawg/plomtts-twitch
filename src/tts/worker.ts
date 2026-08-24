@@ -95,7 +95,7 @@ async function claimNext(): Promise<Claimed | null> {
             SELECT count(*) FROM "Message" r
              WHERE r."channelId" = q."channelId" AND r.status = 'READY'
           ) < ${env.TTS_PREFETCH_DEPTH}
-        ORDER BY q.seq ASC
+        ORDER BY q.priority DESC, q.seq ASC
         LIMIT 1
         FOR UPDATE SKIP LOCKED
      )

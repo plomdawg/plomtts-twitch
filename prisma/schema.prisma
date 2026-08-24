@@ -64,6 +64,13 @@ model Channel {
 
   lastEventAt DateTime? @db.Timestamptz(3)
   isLive      Boolean   @default(false)
+  /// Set on stream.online. "This session" stats are measured from here; null
+  /// means we have never seen the channel go live, and the UI falls back to a
+  /// rolling window rather than claiming a session it cannot substantiate.
+  streamSessionStartedAt DateTime? @db.Timestamptz(3)
+  /// Monotonic counter, incremented at ingest. Kept separately from summing
+  /// Message.bits so the lifetime figure survives any future row pruning.
+  lifetimeBits Int @default(0)
   createdAt   DateTime  @default(now()) @db.Timestamptz(3)
   updatedAt   DateTime  @updatedAt @db.Timestamptz(3)
 
@@ -231,6 +238,9 @@ model Message {
   id  String @id @default(cuid())
   /// Total order. createdAt can tie at millisecond resolution under a raid.
   seq BigInt @default(autoincrement())
+  /// Higher plays first. Used by replay to jump an item to the front without
+  /// rewriting seq (which is an autoincrement and must stay monotonic).
+  priority Int @default(0)
 
   channelId String
   channel   Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
@@ -295,7 +305,7 @@ model Message {
   expiresAt           DateTime @db.Timestamptz(3)
 
   @@unique([channelId, eventId])
-  @@index([channelId, status, seq]) // the queue read
+  @@index([channelId, status, priority, seq]) // the queue read
   @@index([status, lockedAt]) // generation-lease reaper
   @@index([status, leaseExpiresAt]) // playback-lease reaper
   @@index([status, notBefore]) // claim-next with backoff
