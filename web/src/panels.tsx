@@ -104,16 +104,15 @@ export function CopyButton({ value, label = "Copy" }: { value: string; label?: s
  * streamer to go and check.
  */
 export function OverlayPanel({
-  widget, scale, onScale, preview, onPreview, voices, voiceId, onVoiceId,
+  widget, scale, onScale, preview, onPreview, voices,
 }: {
   widget: WidgetPresence | null;
   scale: number;
   onScale: (v: number) => void;
   preview: PreviewState | null;
   onPreview: (on: boolean) => void;
+  /** Only for turning the resolved preview voice id into a name. */
   voices: Voice[];
-  voiceId: string;
-  onVoiceId: (v: string) => void;
 }) {
   const vp = widget?.viewport ?? null;
   const [left, setLeft] = useState<string>("");
@@ -134,9 +133,9 @@ export function OverlayPanel({
   }, [preview?.on, preview?.until]);
 
   const on = Boolean(preview?.on);
-  // The SERVER's resolved pick, not the dropdown: with "Random" selected the
-  // dropdown cannot know which voice was chosen, and that is the one thing the
-  // streamer wants to read off this panel.
+  // The SERVER's resolved pick. This is why the panel still takes `voices` with
+  // no picker of its own: when "Random" is selected the dropdown cannot know
+  // which voice was actually chosen, so this readout is the only way to see it.
   const previewVoiceName = preview?.voiceId
     ? voices.find((v) => v.id === preview.voiceId)?.name ?? preview.voiceId
     : null;
@@ -186,31 +185,15 @@ export function OverlayPanel({
             {on ? (
               <>
                 A silent sample card is on your stream right now
+                {previewVoiceName && <>, speaking as <span className="text-ink">{previewVoiceName}</span></>}
                 {left && <> — hides itself in <span className="font-mono tabular-nums">{left}</span></>}.
                 Real messages still play over it.
               </>
             ) : (
-              <>Displays a silent sample card so you can position the source.</>
+              <>Displays a silent sample card, in the voice picked for test messages, so you can position the source.</>
             )}
           </div>
         </div>
-      </div>
-
-      {/*
-        Same lifted selection the test message uses, so the sample card speaks
-        in the voice you are working with rather than an arbitrary one. Changing
-        it while the preview is on re-rolls immediately; picking "Random" gets a
-        fresh voice each time the toggle is switched on.
-      */}
-      <div className="flex items-center gap-3">
-        <VoicePicker voices={voices} voiceId={voiceId} onVoiceId={onVoiceId} className="flex-1" />
-        <span className="w-28 shrink-0 text-right text-xs text-muted">
-          {on
-            ? previewVoiceName
-              ? `speaking as ${previewVoiceName}`
-              : "picking a voice…"
-            : "preview voice"}
-        </span>
       </div>
 
       <div className="flex items-center gap-3">

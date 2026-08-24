@@ -403,8 +403,6 @@ function Dashboard({
           preview={preview}
           onPreview={togglePreview}
           voices={voices}
-          voiceId={voiceId}
-          onVoiceId={changeVoice}
         />
       </div>
 
