@@ -248,7 +248,19 @@ function BitsStat({
 
 export function TestPanel({ voices, onSent }: { voices: Voice[]; onSent: () => void }) {
   const [text, setText] = useState("");
-  const [voiceId, setVoiceId] = useState(voices[0]?.id ?? "");
+  /**
+   * "" means the channel default, and it is a real labelled choice below.
+   *
+   * This was `voices[0]?.id ?? ""`, which captured `voices` on TestPanel's
+   * first render. App.tsx fetches /api/auth/me and /api/voices in parallel and
+   * mounts the dashboard as soon as `me` resolves, so whenever `me` won the
+   * race this initialised to "" and stayed there — while the <select> still
+   * displayed the first voice's name, because a value matching no option shows
+   * option 0. The server treats "" as falsy and drops the voice prefix, so you
+   * picked Kratos, pressed Speak, and heard the channel default with nothing
+   * anywhere explaining why.
+   */
+  const [voiceId, setVoiceId] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -285,6 +297,7 @@ export function TestPanel({ voices, onSent }: { voices: Voice[]; onSent: () => v
           onChange={(e) => setVoiceId(e.target.value)}
           className="rounded-lg border border-line bg-bg px-3 py-2 text-sm outline-none focus:border-accent/60"
         >
+          <option value="">Channel default</option>
           {voices.map((v) => (
             <option key={v.id} value={v.id}>{v.name}</option>
           ))}
