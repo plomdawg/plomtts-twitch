@@ -91,24 +91,13 @@
   const PREVIEW = params.get("preview") === "1";
   const DEBUG = params.get("debug") === "1";
 
-  // ── token: fragment only, then scrub ─────────────────────────────────────
-  //
-  // The token arrives in the fragment because fragments are never sent to the
-  // server and therefore never land in a reverse-proxy access log. We keep it
-  // in a closure variable so a 401 can be re-exchanged, and we wipe it from the
-  // visible URL immediately — a streamer will eventually open this source's
-  // Interact window on stream.
-  // Take only the leading wgt_ token from the fragment. A streamer pasting
-  // "…/widget/#wgt_ABC&debug=1" (query after the fragment, an easy mistake)
-  // would otherwise send "wgt_ABC&debug=1" and get an opaque 401.
-  const rawHash = (location.hash || "").replace(/^#/, "").trim();
-  const tokenMatch = rawHash.match(/wgt_[A-Za-z0-9_-]+/);
-  const token = tokenMatch ? tokenMatch[0] : rawHash.split(/[&?#]/)[0].trim();
-  try {
-    history.replaceState(null, "", location.pathname);
-  } catch (_) {
-    /* about:blank-ish contexts; not fatal */
-  }
+  // ── channel ──────────────────────────────────────────────────────────────
+  /**
+   * Channel login from the path: /widget/<login>. No token, no fragment —
+   * playback is broadcast, so the URL grants nothing beyond watching what the
+   * stream is already saying out loud.
+   */
+  const channelLogin = (location.pathname.match(/\/widget\/([^/?#]+)/) || [])[1] || "";
 
   // ── DOM ──────────────────────────────────────────────────────────────────
 
@@ -480,20 +469,25 @@
   }
 
   /**
-   * Exchange the fragment token for the httpOnly session cookie. The token stays
-   * in memory so any later 401 (server restart, cookie eviction) can re-exchange
-   * without the streamer touching OBS.
+   * Open the session for this channel. The login comes from the path, so any
+   * later 401 (server restart, cookie eviction) re-exchanges by itself without
+   * the streamer touching OBS.
    */
   async function openSession() {
-    if (!token) {
+    if (!channelLogin) {
       state.conn = "dead";
-      noteError("no token in URL fragment");
+      noteError("no channel in URL — expected /widget/<login>");
       return false;
     }
-    const res = await api("/api/widget/session", { method: "POST", body: { token, viewport: viewportInfo() } });
+    const res = await api("/api/widget/session", { method: "POST", body: { login: channelLogin, viewport: viewportInfo() } });
+    if (res.status === 404) {
+      state.conn = "dead";
+      noteError("unknown channel: " + channelLogin);
+      return false;
+    }
     if (res.status === 401) {
       state.conn = "dead";
-      noteError("session 401 — token rejected");
+      noteError("session rejected");
       return false;
     }
     if (!res.ok) throw new Error("session http " + res.status);
@@ -867,7 +861,7 @@
     stopPlayback(true);
     const grace = Math.max(0, num(d.graceUntil, 0) - Date.now());
     await sleep(Math.min(grace, 15000));
-    // Re-exchange the token we kept in memory; if that fails we go quiet.
+    // Re-open the session from the path login; if that fails we go quiet.
     try {
       const ok = await openSession();
       if (ok) {
@@ -1023,7 +1017,7 @@
       try {
         const ok = await openSession();
         if (ok) break;
-        return; // dead token: stay invisible, the HUD explains why
+        return; // unknown channel: stay invisible, the HUD explains why
       } catch (e) {
         noteError("boot session: " + (e && e.message));
         const wait = Math.min(RECONNECT_CAP_MS, RECONNECT_BASE_MS * Math.pow(1.7, attempt));

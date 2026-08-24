@@ -133,15 +133,6 @@ export function widgetPresence(channelId: string, staleMs: number): {
 /** widget session id -> channel. In-memory: a restart just re-exchanges. */
 const sessions = new Map<string, { channelId: string; clientId: string; role: "player" | "observer"; expires: number }>();
 
-/**
- * Permanent widget token. Random rather than a predictable /widget/<login>:
- * an open URL would let anyone watch the queue, and while playback is broadcast
- * (so nothing can be stolen), there is no reason to hand that out.
- */
-export function mintWidgetToken(): string {
-  return "wgt_" + randomBytes(16).toString("base64url").replace(/[-_]/g, "").slice(0, 26).toUpperCase();
-}
-
 export function overlaySettings(s: Record<string, unknown> | null | undefined, base: {
   volume: number; interItemGapMs: number;
 }): WidgetSettings {
@@ -182,16 +173,24 @@ export default async function widgetRoutes(app: FastifyInstance): Promise<void> 
    * The token arrives in the BODY, never a query param: a fragment never
    * reaches the server at all, and a body does not land in the access log.
    */
-  app.post<{ Body: { token?: string; viewport?: Partial<Viewport> } }>("/api/widget/session", async (req, reply) => {
-    const token = req.body?.token;
-    if (!token || typeof token !== "string") {
-      return reply.code(400).send({ error: "missing_token" });
-    }
-    const channel = await prisma.channel.findFirst({
-      where: { widgetToken: token },
+  /**
+   * Open a widget session for a channel, by login.
+   *
+   * There is no token. Playback is broadcast — every connected widget receives
+   * every message and nothing can be claimed or consumed — so the only thing a
+   * URL grants is the ability to watch what is already being said out loud on
+   * the stream. A memorable /widget/<login> is worth more than a secret that
+   * protects nothing and has to be managed.
+   */
+  app.post<{ Body: { login?: string; viewport?: Partial<Viewport> } }>("/api/widget/session", async (req, reply) => {
+    const login = String(req.body?.login ?? "").trim().toLowerCase();
+    if (!login) return reply.code(400).send({ error: "missing_login" });
+
+    const channel = await prisma.channel.findUnique({
+      where: { login },
       include: { settings: true },
     });
-    if (!channel) return reply.code(401).send({ error: "bad_token" });
+    if (!channel) return reply.code(404).send({ error: "unknown_channel" });
 
     const preview = String((req.query as Record<string, unknown>)?.preview ?? "") === "1";
     const sid = randomToken(24);

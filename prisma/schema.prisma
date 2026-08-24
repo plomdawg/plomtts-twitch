@@ -51,20 +51,8 @@ model Channel {
   /// across two UTC days, so every "yesterday" stat reads wrong without it.
   timezone String @default("America/Los_Angeles")
 
-  /**
-   * Permanent widget URL token. Set once, never rotated.
-   *
-   * Stored in PLAINTEXT and shown in full on the dashboard, deliberately: this
-   * is a stable URL you paste into OBS once, not a credential to manage. All
-   * the rotation machinery (hash, previous-token, grace window) is gone.
-   *
-   * It is still random rather than a predictable /widget/<login>, because the
-   * widget does not merely display — it CLAIMS messages. A guessable URL would
-   * let any viewer open it and silently consume messages before the real OBS
-   * source could, and the loss would look like nothing happened.
-   */
-  widgetToken String? @unique
-
+  /// The OBS URL is /widget/<login> — derived, so there is nothing to store,
+  /// issue or rotate. See the note on the migration for why it needs no secret.
   widgetLastSeenAt  DateTime? @db.Timestamptz(3)
   widgetLastSeenIp  String?
 

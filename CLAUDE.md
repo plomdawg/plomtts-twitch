@@ -74,9 +74,11 @@ real one". The server owns the clock and moves on after roughly `durationSec` re
 any browser does. It only advances when at least one widget is connected, so a paid message is
 never marked played into an empty room.
 
-**The widget URL is permanent.** Issued once, pasted into OBS once, never rotated. Stored in
-plaintext and shown in full on the dashboard — it is a stable URL, not a credential to manage.
-`POST /api/widget/reset` exists as an escape hatch but is deliberately not surfaced in the UI.
+**The widget URL is `/widget/<twitch-login>`** — derived, not stored. Nothing to issue, rotate or
+leak. There is no token because playback is broadcast: every connected widget gets every message
+and nothing can be claimed, so the URL grants only the ability to watch what the stream is already
+saying out loud. Note `/widget/:login` also matches `/widget/widget.js`, so the route hands
+anything containing a dot to the static handler (Twitch logins cannot contain one).
 
 **Twitch ingestion is EventSub over an outbound WebSocket**, not a webhook: `channel.bits.use`
 needs the broadcaster's user token either way, so a public callback would buy nothing while

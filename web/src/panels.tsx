@@ -9,9 +9,7 @@ export function WidgetPanel({ url }: { url: string | null }) {
       <div>
         <h3 className="text-sm font-semibold">OBS browser source</h3>
         <p className="mt-0.5 text-xs leading-relaxed text-muted">
-          Add this as a Browser Source. Set its Width and Height to your canvas size (usually
-          1920&times;1080) and leave &ldquo;Control audio via OBS&rdquo; on. This URL never
-          changes — paste it once.
+          Add this as a Browser Source. Turn on &ldquo;Control audio via OBS&rdquo;.
         </p>
       </div>
 
@@ -23,10 +21,6 @@ export function WidgetPanel({ url }: { url: string | null }) {
             </code>
             <CopyButton value={url} />
           </div>
-          <p className="text-[11px] leading-relaxed text-muted">
-            Every browser with this URL open will show and play the messages, so a second monitor
-            works fine. Keep the queue paused when you are not streaming.
-          </p>
         </>
       ) : (
         <p className="text-xs text-muted">Loading…</p>
@@ -119,7 +113,6 @@ export function OverlayPanel({
   onPreview: (on: boolean) => void;
 }) {
   const vp = widget?.viewport ?? null;
-  const small = vp ? vp.h < 900 || vp.w < 1600 : false;
   const [left, setLeft] = useState<string>("");
 
   // Live countdown so it is obvious the sample is on and when it lapses.
@@ -175,7 +168,7 @@ export function OverlayPanel({
                 Real messages still play over it.
               </>
             ) : (
-              <>Displays a silent sample card so you can position the source. No bits, no audio.</>
+              <>Displays a silent sample card so you can position the source.</>
             )}
           </div>
         </div>
@@ -193,20 +186,13 @@ export function OverlayPanel({
       </div>
 
       {vp ? (
-        small ? (
-          <div className="rounded-xl border border-warn/40 bg-warn/10 p-3 text-xs leading-relaxed">
-            <strong className="font-semibold">Your browser source is {vp.w}×{vp.h}.</strong> OBS
-            upscales it to fill your canvas, which is why the overlay looks soft. Set the source’s
-            Width and Height to your canvas resolution (usually 1920×1080) and the text will be
-            sharp — the size slider above is for taste, not sharpness.
-          </div>
-        ) : (
-          <p className="text-xs text-muted">
-            Browser source is {vp.w}×{vp.h}
-            {vp.dpr !== 1 && ` @${vp.dpr}×`} — good, that renders 1:1.
-            {vp.obsVersion && ` OBS browser ${vp.obsVersion}.`}
-          </p>
-        )
+        <p className="text-xs text-muted">
+          Browser source is {vp.w}&times;{vp.h}
+          {vp.dpr !== 1 && ` @${vp.dpr}\u00d7`}
+          {vp.obsVersion && ` \u00b7 OBS browser ${vp.obsVersion}`}
+          {". "}
+          Match it to your canvas resolution for the sharpest text.
+        </p>
       ) : (
         <p className="text-xs text-muted">Connect the widget to see its resolution.</p>
       )}

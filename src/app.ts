@@ -134,6 +134,20 @@ export async function buildApp(): Promise<FastifyInstance> {
   app.get("/widget/", async (_req, reply) => sendWidget(reply));
 
   /**
+   * The OBS URL: /widget/<twitch-login>.
+   *
+   * This route also matches /widget/widget.js and /widget/widget.css, because
+   * a param matches any single segment — so anything containing a dot is
+   * handed to the static handler instead. Twitch logins are alphanumeric and
+   * underscore only, so they can never collide.
+   */
+  app.get<{ Params: { login: string } }>("/widget/:login", async (req, reply) => {
+    const { login } = req.params;
+    if (login.includes(".")) return reply.sendFile(`widget/${login}`);
+    return sendWidget(reply);
+  });
+
+  /**
    * SPA fallback, deliberately narrow.
    *
    * - /api/* returns a JSON 404, so a typo'd endpoint never silently hands

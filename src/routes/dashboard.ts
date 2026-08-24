@@ -8,7 +8,7 @@ import { probeBackend } from "../tts/client.js";
 import { env } from "../env.js";
 import { recordEvent } from "../analytics/events.js";
 import { getAvatar } from "../tts/avatars.js";
-import { mintWidgetToken, widgetPresence, widgetViewport, buildPreviewItem, previewState, overlaySettings } from "./widget.js";
+import { widgetPresence, widgetViewport, buildPreviewItem, previewState, overlaySettings } from "./widget.js";
 import { newMediaKey } from "../tts/store.js";
 import { skipCurrent } from "../tts/player.js";
 import { ingest } from "../domain/ingest.js";
@@ -62,18 +62,6 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
   });
 
   // ── channel ──
-  /**
-   * The widget URL is permanent: issued once, pasted into OBS once, never
-   * rotated. Provisioned lazily so the streamer never has to press a button to
-   * get one.
-   */
-  async function ensureWidgetToken(channelId: string, existing: string | null): Promise<string> {
-    if (existing) return existing;
-    const token = mintWidgetToken();
-    await prisma.channel.update({ where: { id: channelId }, data: { widgetToken: token } });
-    return token;
-  }
-
   app.get("/api/channel", { preHandler: requireSession }, async (req, reply) => {
     const channel = await prisma.channel.findUnique({
       where: { twitchUserId: req.session!.twitchUserId },
@@ -99,7 +87,8 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
         status: channel.status,
         isLive: channel.isLive,
         lastEventAt: channel.lastEventAt,
-        widgetUrl: `${env.PUBLIC_URL}/widget/#${await ensureWidgetToken(channel.id, channel.widgetToken)}`,
+        // Derived, not stored: nothing to issue, rotate or leak.
+        widgetUrl: `${env.PUBLIC_URL}/widget/${channel.login}`,
       },
       preview,
       widget: {
@@ -155,27 +144,6 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
       politenessGapMs: gate.currentGapMs,
       version: env.APP_VERSION,
     };
-  });
-
-  /**
-   * Escape hatch only — NOT part of the normal flow.
-   *
-   * The widget URL is permanent by design; there is no rotation UI. This exists
-   * for the one case that actually warrants it: the URL leaked somewhere it
-   * should not have. Issuing a new one immediately breaks the OBS source until
-   * it is re-pasted, which is exactly why it is not a button anyone can hit by
-   * accident.
-   */
-  app.post("/api/widget/reset", { preHandler: [requireSession, requireCsrf] }, async (req, reply) => {
-    const channel = await prisma.channel.findUnique({
-      where: { twitchUserId: req.session!.twitchUserId },
-      select: { id: true },
-    });
-    if (!channel) return reply.code(404).send({ error: "no_channel" });
-    const token = mintWidgetToken();
-    await prisma.channel.update({ where: { id: channel.id }, data: { widgetToken: token } });
-    recordEvent({ type: "dashboard.action", channelId: channel.id, props: { action: "widget_reset" } });
-    return { url: `${env.PUBLIC_URL}/widget/#${token}` };
   });
 
   /** Dashboard "Test" button — bypasses the bits minimum, still normalized. */
