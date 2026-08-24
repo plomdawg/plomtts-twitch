@@ -8,7 +8,6 @@ import { normalizeForSpeech } from "./normalize.js";
 import { parseVoiceAndText, textFromFragments } from "./parse.js";
 import { messagesTotal, bitsTotal } from "../metrics/registry.js";
 import { channelLabel, voiceLabel } from "../metrics/labels.js";
-import { SELECTABLE_RISKS } from "../contracts/index.js";
 import type { RejectionReason } from "../contracts/index.js";
 
 export interface TriggerInput {
@@ -167,10 +166,9 @@ export async function ingest(
     return reject(reason, input.rawText);
   }
 
-  // Resolve the voice against the SELECTABLE set only — a viewer must not be
-  // able to name an excluded real-person voice and have it work.
+  // Hidden voices are excluded here too — naming one in chat must not work.
   const voices = await prisma.voice.findMany({
-    where: { available: true, riskTag: { in: SELECTABLE_RISKS as unknown as never[] } },
+    where: { available: true, hidden: false },
     select: { id: true, slug: true },
   });
   const parsed = parseVoiceAndText(norm.text, {

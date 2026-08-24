@@ -8,6 +8,7 @@ import { setKnownChannels } from "./metrics/labels.js";
 import { syncVoices } from "./tts/voices.js";
 import { runWorker, stopWorker } from "./tts/worker.js";
 import { reap, housekeep } from "./tts/reaper.js";
+import { startPlayer, stopPlayer } from "./tts/player.js";
 import { startEventSub, stopEventSub } from "./twitch/eventsub.js";
 
 async function main(): Promise<void> {
@@ -36,6 +37,7 @@ async function main(): Promise<void> {
   void syncVoices().catch((err) => logger.warn({ err }, "initial voice sync failed"));
   void startEventSub().catch((err) => logger.error({ err }, "eventsub startup failed"));
   void runWorker().catch((err) => logger.error({ err }, "tts worker crashed"));
+  startPlayer();
 
   const reaper = setInterval(() => void reap().catch(() => undefined), env.REAPER_TICK_MS);
   const keeper = setInterval(() => void housekeep().catch(() => undefined), 3_600_000);
@@ -52,6 +54,7 @@ async function main(): Promise<void> {
     clearInterval(reaper);
     clearInterval(keeper);
     stopWorker();
+    stopPlayer();
     stopEventSub();
     try {
       await app.close();

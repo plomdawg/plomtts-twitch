@@ -2,9 +2,9 @@ import { prisma } from "../db.js";
 import { logger } from "../log/logger.js";
 import { gate } from "./gate.js";
 import { listVoices } from "./client.js";
-import { classifyVoice, slugifyVoice } from "./voiceRisk.js";
+import { isHiddenVoice } from "./hiddenVoices.js";
+import { slugify } from "../domain/parse.js";
 import { setKnownVoices } from "../metrics/labels.js";
-import { SELECTABLE_RISKS, type VoiceRisk } from "../contracts/index.js";
 import { backendReady } from "../metrics/registry.js";
 
 /**
@@ -22,22 +22,14 @@ export async function syncVoices(): Promise<{ synced: number; unavailable: numbe
   const seen = new Set<string>();
   for (const v of upstream) {
     seen.add(v.id);
-    const risk: VoiceRisk = classifyVoice(v.id);
-    if (risk === "unknown") {
-      // Fail closed and make it visible: a new plomtts voice is never silently
-      // exposed to viewers, but somebody has to classify it.
-      logger.warn(
-        { voiceId: v.id },
-        "unclassified voice — defaulting to unknown (not selectable); add it to VOICE_RISK",
-      );
-    }
+    const hidden = isHiddenVoice(v.id);
     await prisma.voice.upsert({
       where: { id: v.id },
       create: {
         id: v.id,
-        slug: slugifyVoice(v.id),
+        slug: slugify(v.id),
         name: v.name,
-        riskTag: risk,
+        hidden,
         avatarPath: v.avatar_url,
         hasTranscript: v.has_transcript,
         audioFormat: v.audio_format,
@@ -46,9 +38,9 @@ export async function syncVoices(): Promise<{ synced: number; unavailable: numbe
       },
       update: {
         name: v.name,
-        // Re-classify on every sync so editing VOICE_RISK takes effect on
+        // Re-applied on every sync so editing hiddenVoices.ts takes effect on
         // restart rather than needing a manual DB fix.
-        riskTag: risk,
+        hidden,
         avatarPath: v.avatar_url,
         hasTranscript: v.has_transcript,
         audioFormat: v.audio_format,
@@ -79,15 +71,10 @@ export interface PublicVoice {
   avatarUrl: string;
 }
 
-/**
- * The voices a viewer may select. Real people are absent from the response
- * entirely rather than returned-and-disabled: a disabled flag is a toggle, and
- * a toggle gets flipped at 2am. The exposure (Twitch enforcement, right of
- * publicity) lands on the streamer, not on us.
- */
+/** The voices a viewer may select. Hidden voices are absent, not disabled. */
 export async function listSelectableVoices(): Promise<PublicVoice[]> {
   const rows = await prisma.voice.findMany({
-    where: { available: true, riskTag: { in: SELECTABLE_RISKS as unknown as never[] } },
+    where: { available: true, hidden: false },
     orderBy: { name: "asc" },
   });
   return rows.map((v) => ({

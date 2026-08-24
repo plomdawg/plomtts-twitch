@@ -2,44 +2,41 @@
  * plomtts-twitch — OBS browser-source widget.
  *
  * ───────────────────────────────────────────────────────────────────────────
- * THE MODEL: the widget PULLS, and the widget — not the server — decides what
- * is playing.
+ * THE MODEL: the server BROADCASTS, and the server — not the widget — decides
+ * what is playing and for how long.
  * ───────────────────────────────────────────────────────────────────────────
  *
- * The server never pushes an item at us. The SSE stream carries only "something
- * changed" signals (`wake`), settings, and control verbs. To actually get audio
- * we POST /api/widget/claim and the server hands back at most one item together
- * with a short LEASE (10s, refreshed by a 3s heartbeat). Nothing is ours until
- * claim returns it.
+ * The SSE stream is a delivery, not a doorbell. The server pushes `play` with
+ * the whole item (text, voice, avatar, audio URL) to EVERY connected widget,
+ * and `stop` when it wants the stage cleared. There is nothing to claim, no
+ * lease to hold and no completion to report: this file is output-only. It
+ * renders what it is told, plays what it is told, and tells the server nothing.
  *
  * Why it is built this way:
  *
- *   1. Duplicate widgets are the normal case, not the exception. A streamer has
- *      the overlay in three scenes, plus a preview tab open on a second monitor,
- *      plus the copy OBS kept alive in the scene they switched away from. If the
- *      server pushed items, every one of those would play the same cheer at a
- *      different offset. With a claim-lease, exactly one holds the playback
- *      floor; everyone else gets 409 and stays silent. The floor is transferable
- *      the instant the holder stops heartbeating (lease expiry), so a crashed
- *      OBS costs one lease TTL, not the rest of the stream.
+ *   1. Duplicate widgets are the normal case, and now they are a FEATURE. A
+ *      streamer has the overlay in three scenes, plus a preview tab on a second
+ *      monitor. All of them show the same message at the same time, which is
+ *      what a person actually expects when they open the URL twice. The old
+ *      claim-lease design made exactly one of those windows work and the rest
+ *      mysteriously silent.
  *
- *   2. Only the client knows whether audio is actually coming out. The server
- *      can see that it wrote bytes; it cannot see a suspended AudioContext, a
- *      muted source, a CEF media pipeline that silently stalled, or a scene that
- *      is not on program. So the client owns the state machine and reports the
- *      truth back: `complete` with played / skipped / interrupted / error, plus
- *      `audioUnlocked` on every heartbeat. The queue advances on our word.
+ *   2. The server owns the clock. It moves the queue on after roughly
+ *      `durationSec` no matter what any browser does, so a wedged CEF media
+ *      pipeline, a muted deck or a closed laptop cannot stall the queue — and
+ *      cannot consume a paid message the stream never heard, either. The
+ *      corollary is the rule this file must never break: DO NOT try to hold a
+ *      card open, extend anything, or negotiate. When audio ends, clear the
+ *      card and wait for the next `play`.
  *
- *   3. Delivery is idempotent under retry. A wake we miss costs nothing (the
- *      idle poll picks it up); a wake we get twice costs nothing (claim returns
- *      204). That is far cheaper to reason about at 3am than an exactly-once
- *      push.
+ *   3. Delivery is idempotent by construction. A dropped `play` costs that one
+ *      message; a duplicate `play` for an id already on screen is ignored
+ *      rather than restarted. Nothing here needs exactly-once semantics.
  *
- * Everything else here is a consequence: heartbeat 409 means the lease was taken
- * away and we must stop mid-word; `pagehide` fires a beacon so a scene switch
- * costs ~200ms instead of a 10s lease expiry; the SSE stall watchdog exists
- * because a half-open socket inside CEF reports "open" for minutes after the
- * peer is gone.
+ * What is left is a consequence: the SSE stall watchdog exists because a
+ * half-open socket inside CEF reports "open" for minutes after the peer is
+ * gone, and the silent-dwell timer exists only because a card with no audio
+ * gets no `ended` event and would otherwise sit on the broadcast forever.
  */
 
 (() => {
@@ -47,18 +44,14 @@
 
   // ── constants ────────────────────────────────────────────────────────────
 
-  const DEFAULT_LEASE_TTL_MS = 10000;
-  const DEFAULT_HEARTBEAT_MS = 3000;
   const STALL_MS = 45000; // no SSE event (incl. named `ping`) for this long -> reconnect
-  const AUDIBLE_PROBE_MS = 5000; // play() resolved but is currentTime moving?
-  const IDLE_POLL_MS = 10000; // belt-and-braces claim poll if a wake was missed
   const RECONNECT_BASE_MS = 1000;
   const RECONNECT_CAP_MS = 30000;
   const CARD_EXIT_MS = 280;
-  const TEXT_ONLY_MIN_MS = 2500;
-  const TEXT_ONLY_MAX_MS = 12000;
-  const TEXT_ONLY_PER_CHAR_MS = 55;
-  const HARD_TIMEOUT_PAD_MS = 15000; // beyond the known duration, then give up
+  /** Fallback screen time for a card that will never fire `ended`. */
+  const SILENT_DWELL_MS = 12000;
+  const SILENT_DWELL_MIN_MS = 2000;
+  const SILENT_DWELL_MAX_MS = 20000;
 
   const DEFAULT_SETTINGS = {
     volume: 0.8,
@@ -132,19 +125,16 @@
     settings: Object.assign({}, DEFAULT_SETTINGS),
     clientId: null,
     channel: null,
+    // Informational only. `role` no longer gates anything: every widget plays.
     role: "observer",
-    leaseTtlMs: DEFAULT_LEASE_TTL_MS,
-    heartbeatMs: DEFAULT_HEARTBEAT_MS,
 
     conn: "init", // init | opening | open | backoff | revoked | dead
     attempt: 0,
     lastEventAt: 0,
     backend: "unknown",
-    paused: false,
-    queueLen: 0,
 
     sourceActive: true, // obsSourceActiveChanged
-    audioUnlocked: true, // reported as telemetry every heartbeat
+    audioUnlocked: true,
     lastError: "",
 
     current: null, // active Playback, or null
@@ -152,7 +142,6 @@
     previewShown: false,
     cardEl: null,
     progEl: null,
-    seenNonces: new Set(),
   };
 
   const log = (...a) => {
@@ -408,11 +397,11 @@
    * A persistent sample card so the streamer can position and size the source
    * in OBS without spending bits or waiting on the GPU. Deliberately SILENT:
    * it renders the same card the real path renders, but plays no audio and
-   * never touches the queue or the playback lease.
+   * touches nothing the server cares about.
    *
    * Real messages always win. If something is playing, the sample yields and
-   * is restored when the deck frees up, so preview can never mask or delay a
-   * paid message.
+   * is restored when the deck frees up, so preview can never mask a paid
+   * message.
    */
   function setPreview(d) {
     state.preview = d && d.on ? (d.item || null) : null;
@@ -440,7 +429,7 @@
 
   /**
    * Progress is a pure CSS animation over the DECODED duration; VBR MP3 headers
-   * routinely lie by seconds. A negative animation-delay resyncs after a reclaim
+   * routinely lie by seconds. A negative animation-delay resyncs mid-clip
    * without a single rAF tick.
    */
   function setProgress(durationSec, positionSec) {
@@ -512,176 +501,98 @@
     state.clientId = s.clientId;
     state.channel = s.channel || null;
     state.role = s.role || "observer";
-    state.leaseTtlMs = num(s.leaseTtlMs, DEFAULT_LEASE_TTL_MS);
-    state.heartbeatMs = num(s.heartbeatMs, DEFAULT_HEARTBEAT_MS);
     applySettings(s.settings);
     log("session", state.clientId, state.role);
     return true;
   }
 
-  /** Runs `fn`, and on a 401 re-exchanges the token once and retries. */
-  async function withSession(fn) {
-    let res = await fn();
-    if (res && res.status === 401) {
-      const ok = await openSession();
-      if (!ok) return res;
-      res = await fn();
-    }
-    return res;
-  }
-
-  // ── the claim loop ───────────────────────────────────────────────────────
-  //
-  // Single-flight. `kick()` sets a pending flag and returns if the loop is
-  // already turning, so a burst of wakes collapses into one pass.
-
-  let loopRunning = false;
-  let pending = false;
-
-  function canClaim() {
-    return (
-      !PREVIEW &&
-      state.clientId !== null &&
-      state.role === "player" &&
-      state.sourceActive &&
-      state.conn !== "dead"
-    );
-  }
-
-  function kick(why) {
-    pending = true;
-    if (loopRunning) return;
-    loopRunning = true;
-    (async () => {
-      try {
-        while (pending && canClaim()) {
-          pending = false;
-          const item = await claim();
-          if (!item) break; // 204 / 409 / 423 — wait for the next wake
-          await playItem(item);
-          const gap = clamp(num(state.settings.interItemGapMs, 350), 0, 10000);
-          if (gap) await sleep(gap);
-          pending = true; // there may be another one ready right now
-        }
-      } catch (e) {
-        noteError("loop: " + (e && e.message));
-      } finally {
-        loopRunning = false;
-      }
-    })();
-    log("kick", why);
-  }
-
-  /** @returns {Promise<object|null>} the claimed item, or null if the floor is not ours. */
-  async function claim() {
-    const res = await withSession(() =>
-      api("/api/widget/claim", { method: "POST", body: { clientId: state.clientId } })
-    );
-    if (!res) return null;
-    if (res.status === 204) return null; // nothing ready
-    if (res.status === 423) {
-      state.paused = true;
-      return null;
-    }
-    if (res.status === 409) {
-      // Another widget holds the playback floor. This is the normal, correct
-      // outcome for a duplicate source or a stray preview tab. Stay silent.
-      try {
-        const j = await res.json();
-        log("floor held by", j && j.holder);
-      } catch (_) {
-        /* body optional */
-      }
-      return null;
-    }
-    if (!res.ok) {
-      noteError("claim http " + res.status);
-      return null;
-    }
-    state.paused = false;
-    const item = await res.json();
-    if (!item || !item.id) return null;
-    return item;
-  }
-
   // ── playback ─────────────────────────────────────────────────────────────
+  //
+  // One item at a time, and the server picks it. There is no local queue: a
+  // `play` that arrives while something is on air REPLACES it, because the
+  // server has already decided the previous one is over.
 
-  function playItem(item) {
-    const pb = {
-      item,
-      startedAt: performance.now(),
-      deck: null,
-      timers: [],
-      cleanups: [],
-      finished: false,
-      revoked: false,
-      outcome: "played",
-      error: null,
-      playedMs: 0,
-      settle: null,
-    };
-    state.current = pb;
-
-    const done = new Promise((resolve) => {
-      pb.settle = (outcome, error) => {
-        if (pb.finished) return;
-        pb.finished = true;
-        pb.outcome = outcome;
-        pb.error = error ? String(error).slice(0, 200) : null;
-        pb.playedMs = positionMs(pb);
-        resolve();
-      };
-    });
-
-    showCard(item);
-    startHeartbeat(pb);
-
-    if (item.textOnly || !item.audioUrl) {
-      // Synthesis failed. Show the card for a readable dwell so the paid
-      // message is not silently swallowed, then report it as played.
-      const dwell = clamp(
-        (item.text ? item.text.length : 0) * TEXT_ONLY_PER_CHAR_MS,
-        TEXT_ONLY_MIN_MS,
-        TEXT_ONLY_MAX_MS
-      );
-      pb.timers.push(setTimeout(() => pb.settle("played"), dwell));
-    } else {
-      startAudio(pb);
+  /** Free the timers, listeners and deck a playback was holding. */
+  function teardown(pb) {
+    if (!pb) return;
+    pb.done = true;
+    if (pb.timer) clearTimeout(pb.timer);
+    pb.timer = null;
+    for (const fn of pb.cleanups.splice(0)) {
+      try {
+        fn();
+      } catch (_) {
+        /* noop */
+      }
     }
-
-    return done.then(async () => {
-      stopHeartbeat(pb);
-      for (const fn of pb.cleanups.splice(0)) {
-        try {
-          fn();
-        } catch (_) {
-          /* noop */
-        }
-      }
-      for (const t of pb.timers.splice(0)) clearTimeout(t);
-      releaseDeck(pb);
-      clearCard(false);
-      state.current = null;
-      // Real messages always take precedence over the sample card; put it back
-      // once the deck is free so the streamer can keep positioning.
-      if (state.preview) renderPreviewIfIdle();
-      // A revoked lease means the server already moved on; a complete would be
-      // rejected on leaseSeq anyway.
-      if (!pb.revoked) {
-        await postComplete(item, pb.outcome, pb.playedMs, pb.error);
-      }
-    });
+    releaseDeck(pb);
   }
 
   /**
-   * Elapsed audio position, falling back to wall time for text-only items (which
-   * have no deck) so `playedMs` is still meaningful in the completion report.
+   * End whatever is on air and give the stage back. `immediate` skips the exit
+   * animation, for the cases where the overlay must be gone this frame (an OBS
+   * source going off program).
    */
-  function positionMs(pb) {
-    if (pb.deck && pb.deck.el && isFinite(pb.deck.el.currentTime)) {
-      return Math.max(0, Math.round(pb.deck.el.currentTime * 1000));
+  function stopPlayback(immediate) {
+    const pb = state.current;
+    state.current = null;
+    teardown(pb);
+    hideUnlock();
+    clearCard(!!immediate);
+    // Real messages always take precedence over the sample card; put it back
+    // once the stage is free so the streamer can keep positioning.
+    if (!immediate) renderPreviewIfIdle();
+  }
+
+  /** `play` — the server says this is what is on air right now. */
+  function startPlayback(item) {
+    if (!item || !item.id) return;
+    if (state.current && state.current.item.id === item.id) {
+      // A late or duplicated push for the item already on screen. Restarting it
+      // would stutter the card and desync the progress bar from the server's
+      // clock, so it is dropped.
+      log("duplicate play ignored", item.id);
+      return;
     }
-    return Math.max(0, Math.round(performance.now() - pb.startedAt));
+
+    const prev = state.current;
+    state.current = null;
+    teardown(prev);
+    hideUnlock();
+
+    const pb = { item, deck: null, cleanups: [], timer: null, done: false };
+    state.current = pb;
+    state.previewShown = false;
+
+    // A missing audioUrl is the same thing as textOnly as far as the card is
+    // concerned; normalise so the progress bar is never drawn for silence.
+    showCard(item.audioUrl ? item : Object.assign({}, item, { textOnly: true }));
+
+    if (item.textOnly || !item.audioUrl) {
+      // Synthesis failed. The paid message still gets its moment on screen.
+      armDwell(pb);
+      return;
+    }
+    startAudio(pb);
+  }
+
+  /**
+   * A card with no audio never fires `ended`, so it needs its own exit or it
+   * sits on the broadcast until the next message — which may be hours. This
+   * mirrors the budget the server is already counting down; it does not extend
+   * anything, and the next `play` still pre-empts it.
+   */
+  function armDwell(pb) {
+    if (pb.timer) clearTimeout(pb.timer);
+    const d = num(pb.item.durationSec, 0);
+    const ms = clamp(
+      d > 0 ? d * 1000 : SILENT_DWELL_MS,
+      SILENT_DWELL_MIN_MS,
+      SILENT_DWELL_MAX_MS
+    );
+    pb.timer = setTimeout(() => {
+      if (state.current === pb) stopPlayback(false);
+    }, ms);
   }
 
   function startAudio(pb) {
@@ -703,19 +614,19 @@
       pb.cleanups.push(() => el.removeEventListener(ev, fn));
     };
 
-    on("ended", () => pb.settle("played"));
+    on("ended", () => {
+      if (state.current === pb) stopPlayback(false);
+    });
     on("error", () => {
-      const code = el.error ? el.error.code : "?";
-      pb.settle("error", "media_error_" + code);
+      noteError("media error " + (el.error ? el.error.code : "?"));
+      armDwell(pb); // keep the message readable, then get off the stage
     });
     on("loadedmetadata", () => {
       // The decoded duration is the truth; the server's durationSec is a hint.
       setProgress(el.duration, el.currentTime);
-      armHardTimeout(pb, el.duration);
     });
     on("play", () => setProgress(el.duration || pb.item.durationSec, el.currentTime));
 
-    armHardTimeout(pb, pb.item.durationSec);
     setVolume();
 
     (async () => {
@@ -724,7 +635,6 @@
       try {
         await el.play();
         state.audioUnlocked = true;
-        armAudibleProbe(pb, el);
       } catch (err) {
         handleBlocked(pb, el, err);
       }
@@ -732,60 +642,31 @@
   }
 
   /**
-   * play() resolving is NOT proof of audible output: once an element is routed
-   * through a suspended AudioContext the promise resolves and the clip is
-   * silent. If currentTime has not moved within 5s, call it an error and let the
-   * queue advance rather than stalling the stream on a dead item.
-   */
-  function armAudibleProbe(pb, el) {
-    const t0 = el.currentTime;
-    pb.timers.push(
-      setTimeout(() => {
-        if (pb.finished || el.ended) return;
-        if (el.currentTime - t0 <= 0.05) {
-          state.audioUnlocked = false;
-          pb.settle("error", "no_audio_progress");
-        }
-      }, AUDIBLE_PROBE_MS)
-    );
-  }
-
-  /** Absolute upper bound so a wedged CEF media pipeline can't hold the floor. */
-  function armHardTimeout(pb, durationSec) {
-    if (pb.hardTimer) clearTimeout(pb.hardTimer);
-    const d = num(durationSec, 0);
-    const ms = (d > 0 ? d * 1000 : 30000) + HARD_TIMEOUT_PAD_MS;
-    pb.hardTimer = setTimeout(() => pb.settle("error", "playback_timeout"), ms);
-    pb.timers.push(pb.hardTimer);
-  }
-
-  /**
    * Autoplay was refused.
    *
    * Inside OBS this should be impossible (CEF launches with
-   * --autoplay-policy=no-user-gesture-required). If it happens anyway we report
-   * it as telemetry via `audioUnlocked:false` on the heartbeat and PAINT
-   * NOTHING — a "click to enable audio" box burned into a live broadcast is
-   * worse than silence. The unlock affordance exists only for real browser tabs.
+   * --autoplay-policy=no-user-gesture-required). If it happens anyway we PAINT
+   * NOTHING extra — a "click to enable audio" box burned into a live broadcast
+   * is worse than silence. The unlock affordance exists only for real browser
+   * tabs.
+   *
+   * NotAllowedError = the autoplay policy refused us, and a human can fix that.
+   * NotSupportedError / decode failures = this file will NEVER play in this
+   * browser and no gesture changes that, so there is nothing to offer.
    */
   function handleBlocked(pb, el, err) {
-    var name = err && err.name;
+    const name = err && err.name;
 
-    // NotAllowedError = autoplay policy refused us (a human can fix that).
-    // NotSupportedError / decode failures = this file will NEVER play in this
-    // browser, and no amount of user gesture changes that. Conflating them
-    // reports the wrong telemetry (audioUnlocked:false) and, before the server
-    // grew a playback-attempt guard, spun the claim loop. Fail the item.
     if (name === "NotSupportedError") {
       noteError("unplayable media: " + name);
-      pb.settle("error", "media_unsupported");
+      armDwell(pb);
       return;
     }
 
     state.audioUnlocked = false;
     noteError("autoplay blocked: " + name);
     if (IN_OBS) {
-      pb.settle("error", "autoplay_blocked");
+      armDwell(pb);
       return;
     }
     showUnlock(async () => {
@@ -794,15 +675,16 @@
         await el.play();
         state.audioUnlocked = true;
         hideUnlock();
-        armAudibleProbe(pb, el);
+        // Audio is running, so `ended` owns the exit again.
+        if (pb.timer) {
+          clearTimeout(pb.timer);
+          pb.timer = null;
+        }
       } catch (e2) {
         noteError("unlock retry failed: " + (e2 && e2.name));
       }
     });
-    // Don't hold the lease forever waiting on a human.
-    pb.timers.push(
-      setTimeout(() => pb.settle("error", "autoplay_blocked"), Math.max(15000, state.leaseTtlMs))
-    );
+    armDwell(pb);
   }
 
   function releaseDeck(pb) {
@@ -820,166 +702,26 @@
     pb.deck = null;
   }
 
-  function abortCurrent(outcome, reason) {
-    const pb = state.current;
-    if (!pb || pb.finished) return false;
-    if (pb.deck) {
-      try {
-        pb.deck.el.pause();
-      } catch (_) {
-        /* noop */
-      }
-    }
-    pb.settle(outcome, reason);
-    return true;
-  }
-
-  // ── heartbeat ────────────────────────────────────────────────────────────
-
-  let hbTimer = null;
-
-  function startHeartbeat(pb) {
-    stopHeartbeat();
-    hbTimer = setInterval(async () => {
-      if (pb.finished) return;
-      try {
-        const res = await withSession(() =>
-          api("/api/widget/heartbeat", {
-            method: "POST",
-            body: {
-              itemId: pb.item.id,
-              leaseSeq: pb.item.leaseSeq,
-              positionMs: positionMs(pb),
-              audioUnlocked: state.audioUnlocked,
-              hidden: document.hidden || !state.sourceActive,
-            },
-          })
-        );
-        if (!res) return;
-        if (res.status === 409) {
-          // Lease lost. Also how a streamer's "skip" reaches us when the SSE
-          // stream is dead. Abort mid-word; do not send a complete.
-          let reason = "revoked";
-          try {
-            const j = await res.json();
-            if (j && j.reason) reason = j.reason;
-          } catch (_) {
-            /* body optional */
-          }
-          pb.revoked = true;
-          abortCurrent("interrupted", reason);
-        }
-      } catch (e) {
-        noteError("heartbeat: " + (e && e.message));
-      }
-    }, clamp(state.heartbeatMs, 500, 30000));
-  }
-
-  function stopHeartbeat() {
-    if (hbTimer) clearInterval(hbTimer);
-    hbTimer = null;
-  }
-
-  // ── complete ─────────────────────────────────────────────────────────────
-
-  function idemKey(item) {
-    return state.clientId + ":" + item.id + ":" + item.leaseSeq + ":complete";
-  }
-
-  function completeBody(item, outcome, playedMs, error) {
-    const b = {
-      itemId: item.id,
-      leaseSeq: item.leaseSeq,
-      outcome,
-      playedMs: Math.max(0, Math.round(num(playedMs, 0))),
-    };
-    if (error) b.error = error;
-    return b;
-  }
-
-  /**
-   * The Idempotency-Key matters: without it, a retry issued after a slow-but-
-   * successful 200 completes the NEXT item instead, and the queue eats a cheer.
-   */
-  async function postComplete(item, outcome, playedMs, error) {
-    const headers = { "Idempotency-Key": idemKey(item) };
-    const payload = completeBody(item, outcome, playedMs, error);
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const res = await withSession(() =>
-          api("/api/widget/complete", { method: "POST", headers, body: payload })
-        );
-        if (res && (res.status === 204 || res.ok)) return true;
-        if (res && res.status >= 400 && res.status < 500 && res.status !== 429) return false;
-      } catch (e) {
-        noteError("complete: " + (e && e.message));
-      }
-      await sleep(300 * Math.pow(2, attempt));
-    }
-    return false;
-  }
-
-  /**
-   * Page teardown — the common case is an OBS scene switch destroying the
-   * source. Reporting "interrupted" synchronously here turns a full lease-expiry
-   * stall (~10s of dead air) into ~200ms. `pagehide`, not `beforeunload`:
-   * beforeunload is unreliable when CEF tears a browser source down.
-   */
-  function reportInterrupted() {
-    const pb = state.current;
-    if (!pb || pb.finished || pb.revoked || !state.clientId) return;
-    pb.finished = true;
-    const payload = completeBody(pb.item, "interrupted", positionMs(pb), null);
-    const url = "/api/widget/complete";
-    let sent = false;
-    try {
-      if (navigator.sendBeacon) {
-        sent = navigator.sendBeacon(
-          url,
-          new Blob([JSON.stringify(payload)], { type: "application/json" })
-        );
-      }
-    } catch (_) {
-      sent = false;
-    }
-    if (!sent) {
-      // sendBeacon cannot set headers; the keepalive fetch can, so the fallback
-      // is also the path that carries the Idempotency-Key.
-      try {
-        fetch(url, {
-          method: "POST",
-          keepalive: true,
-          credentials: "same-origin",
-          headers: {
-            "Content-Type": "application/json",
-            "Idempotency-Key": idemKey(pb.item),
-          },
-          body: JSON.stringify(payload),
-        }).catch(() => {});
-      } catch (_) {
-        /* noop */
-      }
-    }
-  }
-
-  window.addEventListener("pagehide", reportInterrupted);
-
   // ── SSE ──────────────────────────────────────────────────────────────────
 
   let es = null;
   let reconnectTimer = null;
 
+  // Every event name the server can emit is listened for, including the ones
+  // with no behaviour: an unhandled NAMED event fires no listener at all, so it
+  // would not reset the stall watchdog below.
   const SSE_EVENTS = [
     "hello",
     "settings",
-    "queue",
-    "wake",
-    "control",
-    "backend",
+    "play",
+    "stop",
     "preview",
+    "backend",
     "ping",
     "reload",
     "revoked",
+    "wake",
+    "queue-changed",
   ];
 
   function connectStream() {
@@ -999,7 +741,6 @@
       state.conn = "open";
       state.attempt = 0;
       state.lastEventAt = Date.now();
-      kick("sse-open");
     };
     es.onerror = () => {
       // EventSource retries on its own, but its schedule is fixed and it does
@@ -1079,42 +820,33 @@
       case "hello":
         if (d.clientId) state.clientId = d.clientId;
         if (d.role) state.role = d.role;
-        state.leaseTtlMs = num(d.leaseTtlMs, state.leaseTtlMs);
-        state.heartbeatMs = num(d.heartbeatMs, state.heartbeatMs);
         if (d.settings) applySettings(d.settings);
-        kick("hello");
         break;
 
       case "settings":
         applySettings(d.settings || d);
         break;
 
-      case "queue":
-        state.paused = !!d.paused;
-        state.queueLen = Array.isArray(d.items) ? d.items.length : 0;
-        if (!state.paused && state.queueLen > 0) kick("queue");
+      case "play":
+        startPlayback(d.item);
         break;
 
-      case "wake":
-        // "Something changed" — never "this is yours". Only /claim decides.
-        kick("wake:" + (d.reason || "?"));
-        break;
-
-      case "control":
-        handleControl(d);
+      case "stop":
+        // An absent itemId means "stop whatever is playing". With nothing on
+        // air there is nothing to do — re-clearing would flicker the sample
+        // card that is legitimately sitting there.
+        if (state.current && (!d.itemId || state.current.item.id === d.itemId)) {
+          stopPlayback(false);
+        }
         break;
 
       case "backend":
         state.backend = d.state || "unknown";
-        if (state.backend === "ready") kick("backend-ready");
         break;
 
       case "preview":
         setPreview(d);
         break;
-
-      case "ping":
-        break; // liveness only, already touched
 
       case "reload":
         // Stagger so a fleet of sources doesn't stampede a just-deployed server.
@@ -1124,41 +856,15 @@
       case "revoked":
         handleRevoked(d);
         break;
-    }
-  }
 
-  function handleControl(d) {
-    if (d.nonce) {
-      if (state.seenNonces.has(d.nonce)) return;
-      state.seenNonces.add(d.nonce);
-      if (state.seenNonces.size > 200) {
-        state.seenNonces = new Set(Array.from(state.seenNonces).slice(-50));
-      }
-    }
-    const pb = state.current;
-    switch (d.action) {
-      case "skip":
-        if (pb && (!d.itemId || d.itemId === pb.item.id)) abortCurrent("skipped", "control_skip");
-        break;
-      case "stop":
-        abortCurrent("skipped", "control_stop");
-        pending = false;
-        break;
-      case "replay":
-        // The server re-queues; we just go looking for work.
-        kick("control-replay");
-        break;
+      // `ping`, `wake` and `queue-changed` are liveness only — already touched.
     }
   }
 
   async function handleRevoked(d) {
     state.conn = "revoked";
     disconnectStream();
-    const pb = state.current;
-    if (pb) {
-      pb.revoked = true;
-      abortCurrent("interrupted", "session_revoked");
-    }
+    stopPlayback(true);
     const grace = Math.max(0, num(d.graceUntil, 0) - Date.now());
     await sleep(Math.min(grace, 15000));
     // Re-exchange the token we kept in memory; if that fails we go quiet.
@@ -1167,7 +873,6 @@
       if (ok) {
         state.attempt = 0;
         connectStream();
-        kick("re-auth");
       }
     } catch (e) {
       noteError("re-auth: " + (e && e.message));
@@ -1177,27 +882,20 @@
 
   // ── OBS source lifecycle ─────────────────────────────────────────────────
   //
-  // The same overlay in two scenes means two live copies. Without this the
-  // inactive copy squats on the playback floor and the visible one shows
-  // nothing while the audio plays "somewhere".
+  // The same overlay in two scenes means two live copies, and both are supposed
+  // to play. A copy that is off program should not still be making noise over
+  // the scene the streamer actually cut to, though — so it goes quiet until it
+  // is back, and picks up again on the next `play`.
 
   window.addEventListener("obsSourceActiveChanged", (ev) => {
     const active = !!(ev && ev.detail && ev.detail.active);
     state.sourceActive = active;
     log("obsSourceActiveChanged", active);
     if (!active) {
-      pending = false;
-      abortCurrent("interrupted", "source_inactive");
-      clearCard(true);
+      stopPlayback(true);
     } else {
-      kick("source-active");
+      renderPreviewIfIdle();
     }
-  });
-
-  // Visibility is telemetry only (reported on the heartbeat) — an OBS source can
-  // be document-hidden while still being rendered to program.
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) kick("visible");
   });
 
   // ── unlock affordance (browser tabs only) ────────────────────────────────
@@ -1232,16 +930,22 @@
     setInterval(() => {
       const pb = state.current;
       const age = state.lastEventAt ? Math.round((Date.now() - state.lastEventAt) / 1000) : -1;
+      let playing = "idle";
+      if (pb) {
+        const el = pb.deck && pb.deck.el;
+        playing =
+          pb.item.id.slice(0, 10) +
+          (el && isFinite(el.currentTime) ? " @" + el.currentTime.toFixed(1) + "s" : " (silent)");
+      }
       hud.textContent = [
         "mode      " + (PREVIEW ? "preview" : IN_OBS ? "obs" : "browser"),
         "conn      " + state.conn + "  attempt=" + state.attempt + "  lastEvt=" + age + "s",
         "role      " + state.role + "  client=" + String(state.clientId || "-").slice(0, 12),
         "channel   " + (state.channel ? state.channel.displayName || state.channel.login : "-"),
-        "backend   " + state.backend + "  paused=" + state.paused + "  queue=" + state.queueLen,
+        "backend   " + state.backend,
         "audio     unlocked=" + state.audioUnlocked + "  ctx=" + (actx ? actx.state : "none"),
         "source    active=" + state.sourceActive + "  hidden=" + document.hidden,
-        "lease     " +
-          (pb ? pb.item.id.slice(0, 10) + " #" + pb.item.leaseSeq + " @" + positionMs(pb) + "ms" : "idle"),
+        "playing   " + playing,
         "error     " + (state.lastError || "-"),
       ].join("\n");
     }, 500);
@@ -1260,8 +964,6 @@
       avatarUrl: null,
       durationSec: 6.4,
       audioUrl: "",
-      leaseSeq: 1,
-      leaseTtlMs: 10000,
     },
     {
       id: "preview-2",
@@ -1273,8 +975,6 @@
       avatarUrl: null,
       durationSec: 9,
       audioUrl: "",
-      leaseSeq: 1,
-      leaseTtlMs: 10000,
     },
     {
       id: "preview-3",
@@ -1286,8 +986,6 @@
       avatarUrl: null,
       durationSec: null,
       audioUrl: "",
-      leaseSeq: 1,
-      leaseTtlMs: 10000,
       textOnly: true,
     },
   ];
@@ -1334,13 +1032,6 @@
     }
 
     connectStream();
-    kick("boot");
-
-    // If a wake is ever lost (dropped SSE frame, half-open socket we haven't
-    // noticed yet), this makes the worst case a 10s delay, not a dead overlay.
-    setInterval(() => {
-      if (!state.current && canClaim()) kick("idle-poll");
-    }, IDLE_POLL_MS);
   }
 
   boot();

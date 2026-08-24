@@ -33,25 +33,23 @@ export async function reap(): Promise<void> {
     });
   }
 
-  // 2) Playback lease expired (the OBS source died mid-clip).
-  //    If ≥90% played, call it done — replaying audio the audience already
-  //    heard is worse than dropping the tail of one message.
-  const stalePlay = await prisma.message.findMany({
-    where: { status: "PLAYING", leaseExpiresAt: { lt: now } },
-    select: { id: true, playedMs: true, durationSec: true, playAttempts: true, channelId: true },
+  // 2) A message stuck in PLAYING because the process died mid-clip.
+  //     With broadcast playback there is no lease to expire — the server's own
+  //     clock is authoritative — so the only stuck case is a restart, and the
+  //     budget is simply "well past when it should have finished".
+  const stuck = await prisma.message.findMany({
+    where: { status: "PLAYING" },
+    select: { id: true, playStartedAt: true, durationSec: true, channelId: true },
   });
-  for (const m of stalePlay) {
-    const total = (m.durationSec ?? 0) * 1000;
-    const nearlyDone = total > 0 && m.playedMs >= total * 0.9;
+  for (const m of stuck) {
+    const started = m.playStartedAt?.getTime() ?? 0;
+    const budget = (m.durationSec ?? 12) * 1000 + 30_000;
+    if (Date.now() - started < budget) continue;
     await prisma.message.updateMany({
       where: { id: m.id, status: "PLAYING" },
-      data: nearlyDone
-        ? { status: "PLAYED", finishedAt: now, leaseOwner: null, leaseExpiresAt: null }
-        : m.playAttempts >= env.TTS_MAX_ATTEMPTS
-          ? { status: "FAILED", error: "playback failed repeatedly", leaseOwner: null, leaseExpiresAt: null }
-          : { status: "READY", leaseOwner: null, leaseExpiresAt: null },
+      data: { status: "PLAYED", finishedAt: now },
     });
-    if (!nearlyDone) bus.broadcast(m.channelId, { type: "wake", reason: "ready" });
+    bus.broadcast(m.channelId, { type: "queue-changed" });
   }
 
   // 3) Anything past its TTL. A cheer read five minutes late is confusing on
@@ -61,15 +59,12 @@ export async function reap(): Promise<void> {
       status: { in: ["PENDING", "HELD", "READY", "GENERATING"] },
       expiresAt: { lt: now },
     },
-    data: { status: "EXPIRED", finishedAt: now, leaseOwner: null, leaseExpiresAt: null },
+    data: { status: "EXPIRED", finishedAt: now },
   });
 
-  // 4) Stale playback floors.
-  await prisma.channelPlayer.deleteMany({ where: { expiresAt: { lt: now } } });
-
-  if (staleGen.length || stalePlay.length || expired.count) {
+  if (staleGen.length || stuck.length || expired.count) {
     logger.info(
-      { requeuedGenerating: staleGen.length, reclaimedPlaying: stalePlay.length, expired: expired.count },
+      { requeuedGenerating: staleGen.length, reclaimedPlaying: stuck.length, expired: expired.count },
       "reaper swept",
     );
   }

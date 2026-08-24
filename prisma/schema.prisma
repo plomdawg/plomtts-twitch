@@ -51,14 +51,20 @@ model Channel {
   /// across two UTC days, so every "yesterday" stat reads wrong without it.
   timezone String @default("America/Los_Angeles")
 
-  /// sha256 of the widget token. The raw value is shown once at rotation and
-  /// never stored. tokenPrefix is the 6-char display/audit handle.
-  widgetTokenHash   String?   @unique
-  widgetTokenPrefix String?
-  widgetTokenIssuedAt DateTime? @db.Timestamptz(3)
-  /// Grace window after a rotation — never dead-air a live stream on rotate.
-  widgetPrevTokenHash String?
-  widgetPrevExpiresAt DateTime? @db.Timestamptz(3)
+  /**
+   * Permanent widget URL token. Set once, never rotated.
+   *
+   * Stored in PLAINTEXT and shown in full on the dashboard, deliberately: this
+   * is a stable URL you paste into OBS once, not a credential to manage. All
+   * the rotation machinery (hash, previous-token, grace window) is gone.
+   *
+   * It is still random rather than a predictable /widget/<login>, because the
+   * widget does not merely display — it CLAIMS messages. A guessable URL would
+   * let any viewer open it and silently consume messages before the real OBS
+   * source could, and the loss would look like nothing happened.
+   */
+  widgetToken String? @unique
+
   widgetLastSeenAt  DateTime? @db.Timestamptz(3)
   widgetLastSeenIp  String?
 
@@ -80,7 +86,6 @@ model Channel {
   messages      Message[]
   events        EventLog[]
   dailyStats    DailyStat[]
-  player        ChannelPlayer?
 
   @@index([status])
 }
@@ -184,18 +189,6 @@ model TwitchToken {
 
 // ─────────────────────────── Voices ───────────────────────────
 
-/// Drives the whole voice policy. v1 exposes ONLY `fictional` — real people
-/// are absent from the API, not merely toggled off, because a toggle is a
-/// toggle that gets flipped at 2am, and the exposure lands on the streamer.
-enum VoiceRisk {
-  fictional
-  real_public_figure
-  real_private
-  political
-  channel_owner
-  unknown
-}
-
 /// Cached from plomtts GET /voices. NOT optional: that endpoint blocks behind
 /// an in-flight /tts, so hitting it live would hang the voice picker for 45s
 /// mid-generation.
@@ -204,7 +197,9 @@ model Voice {
   slug String @unique // "alanrickman" — the parser's matching key
   name String
 
-  riskTag VoiceRisk @default(unknown)
+  /// Private voices, kept out of every viewer-facing list. Set from
+  /// tts/hiddenVoices.ts on each sync, so the list there is the source of truth.
+  hidden Boolean @default(false)
   /// avatar_url is null whenever a voice dir has no png/jpg. The proxy must
   /// still always return an image — a broken-image icon is visible on stream.
   avatarPath    String?
@@ -214,7 +209,7 @@ model Voice {
   gain          Float     @default(1.0)
   lastSeenAt    DateTime  @default(now()) @db.Timestamptz(3)
 
-  @@index([available, riskTag])
+  @@index([available, hidden])
 }
 
 // ─────────────────────────── Queue ───────────────────────────
@@ -275,23 +270,12 @@ model Message {
   rejectionReason String?
   /// GENERATION attempts.
   attempts        Int           @default(0)
-  /// PLAYBACK attempts, counted separately. A generation can succeed and the
-  /// resulting file still be unplayable (corrupt mp3, a codec the browser
-  /// lacks). Without its own counter the widget re-claims such an item in a
-  /// tight loop forever — observed at 22 claims in 9 seconds.
-  playAttempts    Int           @default(0)
   notBefore       DateTime? @db.Timestamptz(3)
   error           String?
 
   // generation lease
   lockedBy String?
   lockedAt DateTime? @db.Timestamptz(3)
-
-  // playback lease (widget)
-  leaseOwner     String?
-  leaseSeq       Int       @default(0)
-  leaseExpiresAt DateTime? @db.Timestamptz(3)
-  playedMs       Int       @default(0)
 
   audioId String?
   audio   AudioAsset? @relation(fields: [audioId], references: [id], onDelete: SetNull)
@@ -312,22 +296,9 @@ model Message {
   @@unique([channelId, eventId])
   @@index([channelId, status, priority, seq]) // the queue read
   @@index([status, lockedAt]) // generation-lease reaper
-  @@index([status, leaseExpiresAt]) // playback-lease reaper
   @@index([status, notBefore]) // claim-next with backoff
   @@index([channelId, requesterUserId, createdAt]) // per-user cooldown
   @@index([channelId, createdAt]) // history + retention prune
-}
-
-/// One row per channel: the playback floor. Prevents two OBS sources (or a
-/// stray preview tab) from double-playing onto the stream.
-model ChannelPlayer {
-  channelId  String   @id
-  channel    Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
-  owner      String // widget clientId
-  acquiredAt DateTime @default(now()) @db.Timestamptz(3)
-  expiresAt  DateTime @db.Timestamptz(3)
-
-  @@index([expiresAt])
 }
 
 model AudioAsset {

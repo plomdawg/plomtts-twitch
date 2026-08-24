@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { randomBytes } from "node:crypto";
 import { prisma } from "../db.js";
 import { env } from "../env.js";
-import { sha256, randomToken } from "../twitch/crypto.js";
+import { randomToken } from "../twitch/crypto.js";
 import { bus, type BusEvent } from "../realtime/bus.js";
 import { absPath } from "../tts/store.js";
 import { recordEvent } from "../analytics/events.js";
@@ -68,7 +68,7 @@ export async function buildPreviewItem(channelId: string): Promise<WidgetItem> {
   const voice =
     (wanted ? await prisma.voice.findUnique({ where: { id: wanted } }) : null) ??
     (await prisma.voice.findFirst({
-      where: { available: true, riskTag: "fictional" },
+      where: { available: true, hidden: false },
       orderBy: { name: "asc" },
     }));
   return {
@@ -133,14 +133,16 @@ export function widgetPresence(channelId: string, staleMs: number): {
 /** widget session id -> channel. In-memory: a restart just re-exchanges. */
 const sessions = new Map<string, { channelId: string; clientId: string; role: "player" | "observer"; expires: number }>();
 
-export function mintWidgetToken(): { raw: string; hash: string; prefix: string } {
-  // Crockford-ish base32, 128 bits. The wgt_ prefix makes a leaked token
-  // greppable in logs and pastes.
-  const raw = "wgt_" + randomBytes(16).toString("base64url").replace(/[-_]/g, "").slice(0, 26).toUpperCase();
-  return { raw, hash: sha256(raw), prefix: raw.slice(0, 10) };
+/**
+ * Permanent widget token. Random rather than a predictable /widget/<login>:
+ * an open URL would let anyone watch the queue, and while playback is broadcast
+ * (so nothing can be stolen), there is no reason to hand that out.
+ */
+export function mintWidgetToken(): string {
+  return "wgt_" + randomBytes(16).toString("base64url").replace(/[-_]/g, "").slice(0, 26).toUpperCase();
 }
 
-function overlaySettings(s: Record<string, unknown> | null | undefined, base: {
+export function overlaySettings(s: Record<string, unknown> | null | undefined, base: {
   volume: number; interItemGapMs: number;
 }): WidgetSettings {
   const o = (s ?? {}) as Record<string, unknown>;
@@ -185,16 +187,8 @@ export default async function widgetRoutes(app: FastifyInstance): Promise<void> 
     if (!token || typeof token !== "string") {
       return reply.code(400).send({ error: "missing_token" });
     }
-    const hash = sha256(token);
     const channel = await prisma.channel.findFirst({
-      where: {
-        OR: [
-          { widgetTokenHash: hash },
-          // Grace window after a rotation — never dead-air a live stream
-          // because someone clicked rotate mid-broadcast.
-          { widgetPrevTokenHash: hash, widgetPrevExpiresAt: { gt: new Date() } },
-        ],
-      },
+      where: { widgetToken: token },
       include: { settings: true },
     });
     if (!channel) return reply.code(401).send({ error: "bad_token" });
@@ -202,8 +196,8 @@ export default async function widgetRoutes(app: FastifyInstance): Promise<void> 
     const preview = String((req.query as Record<string, unknown>)?.preview ?? "") === "1";
     const sid = randomToken(24);
     const clientId = randomToken(8);
-    // preview=1 is enforced HERE, not in the client: one wrong URL in a preview
-    // iframe must not be able to steal playback from the live stream.
+    // Playback is broadcast, so there is nothing to steal — a preview tab is
+    // just another listener. The flag only suppresses mock cycling client-side.
     const role: "player" | "observer" = preview ? "observer" : "player";
     sessions.set(sid, { channelId: channel.id, clientId, role, expires: Date.now() + SESSION_TTL_MS });
 
@@ -235,8 +229,6 @@ export default async function widgetRoutes(app: FastifyInstance): Promise<void> 
       clientId,
       role,
       channel: { login: channel.login, displayName: channel.displayName },
-      leaseTtlMs: env.LEASE_TTL_MS,
-      heartbeatMs: env.HEARTBEAT_MS,
       settings: overlaySettings(channel.settings?.overlay as Record<string, unknown>, {
         volume: channel.settings?.volume ?? 1,
         interItemGapMs: channel.settings?.interItemGapMs ?? 350,
@@ -314,160 +306,14 @@ export default async function widgetRoutes(app: FastifyInstance): Promise<void> 
     return reply;
   });
 
-  /**
-   * Claim the next ready item. Two locks: the per-channel playback floor, then
-   * the item itself with FOR UPDATE SKIP LOCKED.
+  /*
+   * There is no claim / heartbeat / complete any more.
+   *
+   * Playback is server-driven and broadcast: every connected widget receives a
+   * `play` event and renders it. Nothing is claimed, so nothing can be consumed
+   * by the wrong browser, and a widget that dies mid-clip needs no lease reaper
+   * — the server's clock moves on regardless.
    */
-  app.post("/api/widget/claim", { preHandler: requireWidget }, async (req, reply) => {
-    const { channelId, clientId, role } = widgetOf(req);
-    if (role !== "player") return reply.code(403).send({ error: "observer" });
-
-    const settings = await prisma.channelSettings.findUnique({ where: { channelId } });
-    if (!settings?.queueEnabled || !settings.enabled) return reply.code(423).send({ error: "paused" });
-
-    const expires = new Date(Date.now() + env.LEASE_TTL_MS);
-    const floor = await prisma.$queryRaw<{ owner: string }[]>`
-      INSERT INTO "ChannelPlayer" ("channelId", owner, "acquiredAt", "expiresAt")
-      VALUES (${channelId}, ${clientId}, now(), ${expires})
-      ON CONFLICT ("channelId") DO UPDATE
-        SET owner = EXCLUDED.owner,
-            "expiresAt" = EXCLUDED."expiresAt",
-            "acquiredAt" = CASE WHEN "ChannelPlayer".owner = EXCLUDED.owner
-                                THEN "ChannelPlayer"."acquiredAt" ELSE now() END
-        WHERE "ChannelPlayer"."expiresAt" < now() OR "ChannelPlayer".owner = EXCLUDED.owner
-      RETURNING owner`;
-    if (!floor[0]) {
-      const held = await prisma.channelPlayer.findUnique({ where: { channelId } });
-      return reply.code(409).send({ error: "floor_held", holder: held?.owner.slice(0, 4) ?? null });
-    }
-
-    const claimed = await prisma.$queryRaw<
-      { id: string; text: string; voiceId: string | null; durationSec: number | null; mediaKey: string | null;
-        requesterDisplayName: string | null; isAnonymous: boolean; leaseSeq: number; audioId: string | null; createdAt: Date }[]
-    >`
-      UPDATE "Message" m
-         SET status = 'PLAYING',
-             "leaseOwner" = ${clientId},
-             "leaseSeq" = m."leaseSeq" + 1,
-             "leaseExpiresAt" = ${expires},
-             "playAttempts" = m."playAttempts" + 1,
-             "playStartedAt" = COALESCE(m."playStartedAt", now())
-       WHERE m.id = (
-         SELECT q.id FROM "Message" q
-          WHERE q."channelId" = ${channelId} AND q.status = 'READY' AND q."expiresAt" > now()
-            -- Convergence guard: an item whose audio the browser cannot play
-            -- would otherwise be re-claimed in a tight loop forever.
-            AND q."playAttempts" < ${env.TTS_MAX_ATTEMPTS}
-          ORDER BY q.priority DESC, q.seq ASC LIMIT 1 FOR UPDATE SKIP LOCKED
-       )
-      RETURNING m.id, m.text, m."voiceId", m."durationSec", m."mediaKey",
-                m."requesterDisplayName", m."isAnonymous", m."leaseSeq", m."audioId", m."createdAt"`;
-
-    const item = claimed[0];
-    if (!item) return reply.code(204).send();
-
-    const voice = item.voiceId
-      ? await prisma.voice.findUnique({ where: { id: item.voiceId }, select: { name: true } })
-      : null;
-
-    queueWait.observe({ channel: channelLabel("") }, (Date.now() - item.createdAt.getTime()) / 1000);
-    widgetPlayback.inc({ channel: channelLabel(""), outcome: "started" });
-
-    const payload: WidgetItem & { audioUrl: string; leaseSeq: number; leaseTtlMs: number } = {
-      id: item.id,
-      // Display name only — never the viewer id, login, or bits amount. The
-      // widget token lives in an OBS config that will end up on screen.
-      author: item.isAnonymous ? null : item.requesterDisplayName,
-      isAnonymous: item.isAnonymous,
-      text: item.text,
-      voiceId: item.voiceId,
-      voiceName: voice?.name ?? null,
-      avatarUrl: item.voiceId ? `/api/voices/${encodeURIComponent(item.voiceId)}/avatar` : null,
-      durationSec: item.durationSec,
-      audioUrl: `/api/widget/audio/${item.mediaKey}.mp3`,
-      leaseSeq: item.leaseSeq,
-      leaseTtlMs: env.LEASE_TTL_MS,
-      ...(item.audioId ? {} : { textOnly: true }),
-    };
-    return payload;
-  });
-
-  app.post<{ Body: { itemId: string; leaseSeq: number; positionMs: number; audioUnlocked?: boolean; hidden?: boolean } }>(
-    "/api/widget/heartbeat",
-    { preHandler: requireWidget },
-    async (req, reply) => {
-      const { channelId, clientId } = widgetOf(req);
-      const { itemId, leaseSeq, positionMs } = req.body ?? ({} as never);
-      const expires = new Date(Date.now() + env.LEASE_TTL_MS);
-
-      widgetLastHeartbeat.set({ channel: channelLabel("") }, Date.now() / 1000);
-      await prisma.channelPlayer.updateMany({
-        where: { channelId, owner: clientId },
-        data: { expiresAt: expires },
-      });
-
-      const n = await prisma.message.updateMany({
-        // leaseSeq gate: this is also how a "skip" reaches a widget whose SSE
-        // stream happens to be dead.
-        where: { id: itemId, leaseOwner: clientId, leaseSeq, status: "PLAYING" },
-        data: { leaseExpiresAt: expires, playedMs: Math.max(0, Math.floor(positionMs || 0)) },
-      });
-      if (n.count === 0) return reply.code(409).send({ revoked: true, reason: "lease_lost" });
-      return { ok: true };
-    },
-  );
-
-  app.post<{ Body: { itemId: string; leaseSeq: number; outcome: string; playedMs?: number; error?: string } }>(
-    "/api/widget/complete",
-    { preHandler: requireWidget },
-    async (req, reply) => {
-      const { channelId, clientId } = widgetOf(req);
-      const { itemId, leaseSeq, outcome, playedMs = 0, error } = req.body ?? ({} as never);
-
-      const msg = await prisma.message.findUnique({ where: { id: itemId } });
-      // Idempotent: a retried complete after a slow 200 must not fall through
-      // and affect the NEXT item.
-      if (!msg || msg.leaseOwner !== clientId || msg.leaseSeq !== leaseSeq) {
-        return reply.code(204).send();
-      }
-
-      const total = (msg.durationSec ?? 0) * 1000;
-      const nearlyDone = total > 0 && playedMs >= total * 0.9;
-      const status =
-        outcome === "played" || nearlyDone ? "PLAYED"
-        : outcome === "skipped" ? "SKIPPED"
-        // Count PLAYBACK attempts, not generation attempts: the audio exists,
-        // the browser just could not play it.
-        : outcome === "error" ? (msg.playAttempts >= env.TTS_MAX_ATTEMPTS ? "FAILED" : "READY")
-        : "READY"; // "interrupted" → back in the queue
-
-      await prisma.message.updateMany({
-        where: { id: itemId, status: "PLAYING", leaseSeq },
-        data: {
-          status,
-          playedMs: Math.max(msg.playedMs, Math.floor(playedMs)),
-          finishedAt: ["PLAYED", "SKIPPED", "FAILED"].includes(status) ? new Date() : null,
-          leaseOwner: null,
-          leaseExpiresAt: null,
-          ...(error ? { error: String(error).slice(0, 300) } : {}),
-        },
-      });
-
-      widgetPlayback.inc({ channel: channelLabel(""), outcome: outcome === "played" ? "ended" : outcome });
-      if (status === "PLAYED") {
-        recordEvent({
-          type: "message.played",
-          channelId,
-          messageId: itemId,
-          value: playedMs / 1000,
-          props: { voice: msg.voiceId ?? undefined },
-        });
-      }
-      bus.broadcast(channelId, { type: "queue-changed" });
-      if (status === "READY") bus.broadcast(channelId, { type: "wake", reason: "ready" });
-      return reply.code(204).send();
-    },
-  );
 
   /**
    * Audio by opaque 128-bit media key. Never a client-supplied path: the key is

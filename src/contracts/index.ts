@@ -83,12 +83,6 @@ export interface WidgetItem {
   textOnly?: boolean;
 }
 
-export interface ClaimedItem extends WidgetItem {
-  audioUrl: string;
-  leaseSeq: number;
-  leaseTtlMs: number;
-}
-
 /** Strict subset of ChannelSettings. Must never carry blocklist or pricing. */
 export interface WidgetSettings {
   volume: number;
@@ -106,52 +100,21 @@ export interface WidgetSettings {
 
 // ── realtime protocol (SSE) ────────────────────────────────────────────────
 
+/**
+ * Server → widget, over SSE.
+ *
+ * Playback is BROADCAST: the server decides what is playing and pushes it to
+ * every connected widget. There is no claim, no lease, and no reply channel —
+ * the widget renders and plays what it is told and reports nothing back. The
+ * server owns the clock and advances after roughly `durationSec` regardless of
+ * what any browser does.
+ */
 export type WidgetEvent =
-  | { type: "hello"; v: number; ts: number; clientId: string; role: "player" | "observer"; leaseTtlMs: number; heartbeatMs: number; serverTime: number }
+  | { type: "hello"; v: number; ts: number; clientId: string; serverTime: number }
   | { type: "settings"; v: number; ts: number; settings: WidgetSettings }
-  | { type: "queue"; v: number; ts: number; paused: boolean; items: WidgetItem[] }
-  | { type: "wake"; v: number; ts: number; reason: "ready" | "resumed" | "bumped" }
-  | { type: "control"; v: number; ts: number; action: "skip" | "stop" | "replay"; itemId?: string; nonce: string }
+  | { type: "play"; v: number; ts: number; item: WidgetItem }
+  | { type: "stop"; v: number; ts: number; itemId?: string }
+  | { type: "preview"; v: number; ts: number; on: boolean; item?: WidgetItem; until?: number }
   | { type: "backend"; v: number; ts: number; state: "ready" | "warming" | "down" }
   | { type: "ping"; v: number; ts: number }
-  | { type: "reload"; v: number; ts: number; reason: "deploy" | "protocol" }
-  | { type: "revoked"; v: number; ts: number; graceUntil: number };
-
-export type PlaybackOutcome = "played" | "skipped" | "interrupted" | "error";
-
-export interface ClaimRequest { clientId: string }
-export interface HeartbeatRequest {
-  itemId: string;
-  leaseSeq: number;
-  positionMs: number;
-  audioUnlocked: boolean;
-  hidden: boolean;
-}
-export interface CompleteRequest {
-  itemId: string;
-  leaseSeq: number;
-  outcome: PlaybackOutcome;
-  playedMs: number;
-  error?: string;
-}
-
-// ── voice policy ───────────────────────────────────────────────────────────
-
-export type VoiceRisk =
-  | "fictional"
-  | "real_public_figure"
-  | "real_private"
-  | "political"
-  | "channel_owner"
-  | "unknown";
-
-/**
- * v1 exposes ONLY this set through the public voices API. Real people are
- * absent from the response entirely rather than toggled off — the exposure
- * (Twitch enforcement, right of publicity) lands on the streamer, and a toggle
- * is a toggle that gets flipped at 2am.
- */
-export const SELECTABLE_RISKS: readonly VoiceRisk[] = ["fictional"] as const;
-
-/** No toggle path. Ever. */
-export const PERMANENTLY_DENIED_RISKS: readonly VoiceRisk[] = ["political"] as const;
+  | { type: "reload"; v: number; ts: number; reason: "deploy" | "protocol" };

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, type Me, type Voice, type Status, type QueueItem, type WidgetPresence, type Stats, type PreviewState } from "./api";
 import { WidgetPanel, TestPanel, QueuePanel, HistoryPanel, QueueControls, BitsPanel, OverlayPanel } from "./panels";
 
-const CHEER_EXAMPLE = "cheer100 Kratos: hello chat";
+const CHEER_EXAMPLE = "cheer100 Kratos: hey it's me, kratos";
 
 export default function App() {
   const [me, setMe] = useState<Me | null>(null);
@@ -56,7 +56,7 @@ function Shell({
               plomtts <span className="text-muted">·</span> twitch
             </div>
             <div className="truncate text-[11px] leading-tight text-muted">
-              bits become a voice on your stream
+              put a chat on
             </div>
           </div>
           <div className="ml-auto flex items-center gap-2">
@@ -185,11 +185,6 @@ function Landing({ configured, voices }: { configured: boolean; voices: Voice[] 
             hint={`${voices.length} character voices`}
           />
           <VoiceGrid voices={voices} />
-          <p className="max-w-2xl text-xs leading-relaxed text-muted">
-            Only fictional character voices are offered. Voices cloned from real people aren’t
-            available here — a clip of a real person’s voice saying something they never said
-            follows the <em>streamer</em> around, not us.
-          </p>
         </section>
       )}
     </div>
@@ -222,7 +217,7 @@ function Dashboard({
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [history, setHistory] = useState<QueueItem[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
-  const [widgetConfigured, setWidgetConfigured] = useState(false);
+  const [widgetUrl, setWidgetUrl] = useState<string | null>(null);
   const [widget, setWidget] = useState<WidgetPresence | null>(null);
   const [queueEnabled, setQueueEnabled] = useState(true);
   const [toggling, setToggling] = useState(false);
@@ -241,13 +236,13 @@ function Dashboard({
     api<{ items: QueueItem[] }>("/api/history?limit=30").then((r) => setHistory(r.items)).catch(() => {});
     api<Stats>("/api/stats").then(setStats).catch(() => {});
     api<{
-      channel: { widgetConfigured: boolean };
+      channel: { widgetUrl: string };
       settings: { queueEnabled: boolean; overlay?: { scale?: number } };
       widget: WidgetPresence;
       preview: PreviewState;
     }>("/api/channel")
       .then((r) => {
-        setWidgetConfigured(r.channel.widgetConfigured);
+        setWidgetUrl(r.channel.widgetUrl);
         setWidget(r.widget);
         setPreview(r.preview);
         setQueueEnabled(r.settings.queueEnabled);
@@ -378,7 +373,7 @@ function Dashboard({
       )}
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <WidgetPanel configured={widgetConfigured} />
+        <WidgetPanel url={widgetUrl} />
         <TestPanel voices={voices} onSent={refresh} />
         <OverlayPanel widget={widget} scale={scale} onScale={changeScale} preview={preview} onPreview={togglePreview} />
       </div>

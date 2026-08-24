@@ -3,73 +3,33 @@ import { api, type Voice, type QueueItem, type Stats, type WidgetPresence, type 
 
 /* ── Widget URL ─────────────────────────────────────────────── */
 
-export function WidgetPanel({ configured }: { configured: boolean }) {
-  const [url, setUrl] = useState<string | null>(null);
-  const [revealed, setRevealed] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [grace, setGrace] = useState(0);
-
-  async function rotate() {
-    if (configured && !confirm("This replaces your current OBS URL. The old one keeps working for 10 minutes so your stream doesn't go silent. Continue?")) return;
-    setBusy(true);
-    try {
-      const r = await api<{ url: string; graceMinutes: number }>("/api/widget/rotate", { method: "POST" });
-      setUrl(r.url);
-      setGrace(r.graceMinutes);
-      setRevealed(true);
-    } finally {
-      setBusy(false);
-    }
-  }
-
+export function WidgetPanel({ url }: { url: string | null }) {
   return (
     <div className="space-y-3 rounded-2xl border border-line bg-card p-5">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h3 className="text-sm font-semibold">OBS browser source</h3>
-          <p className="mt-0.5 text-xs leading-relaxed text-muted">
-            Add this as a Browser Source. Set its Width/Height to your canvas size, and leave
-            “Control audio via OBS” on.
-          </p>
-        </div>
-        <button
-          onClick={rotate}
-          disabled={busy}
-          className="shrink-0 rounded-lg border border-line px-3 py-1.5 text-xs transition hover:border-accent/50 disabled:opacity-50"
-        >
-          {busy ? "…" : configured ? "Rotate" : "Generate"}
-        </button>
+      <div>
+        <h3 className="text-sm font-semibold">OBS browser source</h3>
+        <p className="mt-0.5 text-xs leading-relaxed text-muted">
+          Add this as a Browser Source. Set its Width and Height to your canvas size (usually
+          1920&times;1080) and leave &ldquo;Control audio via OBS&rdquo; on. This URL never
+          changes — paste it once.
+        </p>
       </div>
 
       {url ? (
         <>
           <div className="flex items-center gap-2">
-            <code
-              className={`min-w-0 flex-1 truncate rounded-lg border border-line bg-bg px-3 py-2 font-mono text-xs transition ${
-                revealed ? "" : "blur-sm select-none"
-              }`}
-            >
+            <code className="min-w-0 flex-1 truncate rounded-lg border border-line bg-bg px-3 py-2 font-mono text-xs">
               {url}
             </code>
-            <button
-              onClick={() => setRevealed((v) => !v)}
-              className="rounded-lg border border-line px-2.5 py-2 text-xs text-muted hover:text-ink"
-            >
-              {revealed ? "Hide" : "Reveal"}
-            </button>
             <CopyButton value={url} />
           </div>
-          <p className="text-[11px] leading-relaxed text-danger">
-            Anyone with this URL can watch your queue. Never show this panel — or your source
-            properties — on stream. {grace > 0 && `Your previous URL stops working in ${grace} min.`}
+          <p className="text-[11px] leading-relaxed text-muted">
+            Every browser with this URL open will show and play the messages, so a second monitor
+            works fine. Keep the queue paused when you are not streaming.
           </p>
         </>
       ) : (
-        <p className="text-xs text-muted">
-          {configured
-            ? "A URL already exists. Rotate to see a new one — the token itself is only ever shown once."
-            : "No widget URL yet."}
-        </p>
+        <p className="text-xs text-muted">Loading…</p>
       )}
     </div>
   );

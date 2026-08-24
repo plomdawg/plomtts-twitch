@@ -11,10 +11,11 @@ import { EventEmitter } from "node:events";
 export type BusEvent =
   | { type: "wake"; reason: "ready" | "resumed" | "bumped" }
   | { type: "queue-changed" }
-  | { type: "settings-changed" }
+  | { type: "settings"; settings: unknown }
   | { type: "backend"; state: "ready" | "warming" | "down" }
   | { type: "preview"; on: boolean; item?: unknown; until?: number }
-  | { type: "control"; action: "skip" | "stop" | "replay"; itemId?: string; nonce: string }
+  | { type: "play"; item: unknown }
+  | { type: "stop"; itemId?: string }
   | { type: "revoked"; graceUntil: number };
 
 class Bus {

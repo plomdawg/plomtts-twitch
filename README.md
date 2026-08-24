@@ -1,47 +1,55 @@
 # plomtts-twitch
 
-Twitch **bits → TTS**. A viewer cheers with a message, it is spoken on stream in
-an AI voice through an OBS browser source, and the streamer gets a dashboard
-with the live queue and skip/pause controls.
+Twitch **bits → TTS**. A viewer cheers with a message and it's spoken live on your stream in the
+voice they picked, with an on-screen card. You get a dashboard with the queue, a pause switch, and
+skip/replay.
 
 ```
 cheer100 Kratos: hello chat
 ```
 
-Backed by [plomtts](https://github.com/plomdawg/plomtts) for synthesis.
+Speech comes from [plomtts](https://github.com/plomdawg/plomtts) (Fish Audio S2).
 
-> **Bits go to the streamer directly through Twitch. This service handles no
-> money.** "Cost" is purely a minimum-bits threshold.
+> Bits go to the streamer directly through Twitch — this service handles no money. "Cost" is just
+> a minimum-bits threshold.
 
-## Status
-
-Early. Phase 0 (foundations) is in place: config, logging, metrics, schema,
-health. See the deployment repo for the roadmap.
-
-## Architecture
+## How it works
 
 ```
-Twitch EventSub ──WebSocket(outbound)──▶ Fastify ◀── dashboard SPA + OBS widget (SSE)
-                                            │
-                                 Postgres  +  TTS worker ──▶ plomtts ──▶ Fish Audio S2 (GPU)
+Twitch EventSub ──WebSocket──▶ Fastify ──▶ Postgres ──▶ TTS worker ──▶ plomtts (GPU)
+                                  │                                        │
+                                  └────── SSE ──▶ dashboard + OBS widget ◀──┘
 ```
 
-- **Outbound WebSocket, not an inbound webhook.** `channel.bits.use` needs the
-  broadcaster's user token either way, so a public callback would buy nothing
-  while costing an unauthenticated POST endpoint, raw-body HMAC, a replay
-  window, and a dedup table.
-- **SSE is a doorbell, not a delivery truck.** The stream says "something
-  changed"; the widget then claims. Exactly-once playback lives in Postgres, so
-  a reconnect or two open OBS sources can never double-play.
-- **The TTS backend is shared and single-concurrency.** It also serves a home
-  automation voice assistant, so the worker runs at a deliberate duty cycle
-  rather than saturating the GPU.
+- **Ingest** — cheers arrive over an outbound EventSub WebSocket. No public callback, so nothing
+  to expose or verify.
+- **Moderate** — Unicode normalisation, repeat collapsing, a leetspeak-folding blocklist, per-user
+  cooldowns, a length cap, and an optional AutoMod check. Over-long messages are truncated rather
+  than rejected; a paid message is never silently dropped.
+- **Render** — one generation at a time, with a deliberate gap between them. The TTS backend is
+  shared with other services, so the worker is built to stay polite rather than to be fast.
+- **Play** — the server pushes the current message to every connected browser. Any browser with
+  the widget URL open displays and plays it, so a second monitor just works.
+
+## Setup
+
+1. Sign in with Twitch on the dashboard.
+2. Copy the OBS browser source URL and add it as a **Browser Source**. Set its Width and Height to
+   your canvas size (usually 1920×1080) and leave *Control audio via OBS* on. The URL never
+   changes.
+3. Use **Show example message** to position and size the overlay, then turn it off.
+4. Pause the queue when you're not streaming.
+
+## Voices
+
+Every plomtts voice is offered except a short list of private ones, which are kept out of the
+picker and can't be named in chat either. The list lives in `src/tts/hiddenVoices.ts`.
 
 ## Development
 
 ```bash
 npm install
-cp .env.example .env        # fill in DATABASE_URL at minimum
+cp .env.example .env      # DATABASE_URL at minimum
 npx prisma migrate dev
 npm run dev
 ```
@@ -52,21 +60,17 @@ npm test
 npm run build
 ```
 
-### Secret hygiene
+The dashboard is a Vite/React SPA in `web/`. The OBS widget in `public/widget/` is plain
+HTML/CSS/JS with no build step — edit and reload.
 
-This repo is public and the deployment config lives elsewhere, private.
+This repo is public and holds no secrets; deployment config lives separately. Enable the
+secret-scanning hook once per clone:
 
 ```bash
-git config core.hooksPath .githooks   # once per clone
+git config core.hooksPath .githooks
 ```
 
-The hook refuses to commit `.env`, databases, or generated audio, and runs
-`gitleaks` over the staged diff. CI scans the full history on every push.
-**All runtime state belongs outside this tree** — a dev database here would
-contain the broadcaster's Twitch refresh token.
-
-Configuration is read only from the environment, validated by zod at boot. No
-secret has a default.
+See [CLAUDE.md](CLAUDE.md) for architecture notes and the non-obvious constraints.
 
 ## License
 

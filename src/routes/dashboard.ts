@@ -7,10 +7,10 @@ import { gate } from "../tts/gate.js";
 import { probeBackend } from "../tts/client.js";
 import { env } from "../env.js";
 import { recordEvent } from "../analytics/events.js";
-import { VOICE_RISK } from "../tts/voiceRisk.js";
 import { getAvatar } from "../tts/avatars.js";
-import { mintWidgetToken, widgetPresence, widgetViewport, buildPreviewItem, previewState } from "./widget.js";
+import { mintWidgetToken, widgetPresence, widgetViewport, buildPreviewItem, previewState, overlaySettings } from "./widget.js";
 import { newMediaKey } from "../tts/store.js";
+import { skipCurrent } from "../tts/player.js";
 import { ingest } from "../domain/ingest.js";
 import { bus } from "../realtime/bus.js";
 
@@ -62,6 +62,18 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
   });
 
   // ── channel ──
+  /**
+   * The widget URL is permanent: issued once, pasted into OBS once, never
+   * rotated. Provisioned lazily so the streamer never has to press a button to
+   * get one.
+   */
+  async function ensureWidgetToken(channelId: string, existing: string | null): Promise<string> {
+    if (existing) return existing;
+    const token = mintWidgetToken();
+    await prisma.channel.update({ where: { id: channelId }, data: { widgetToken: token } });
+    return token;
+  }
+
   app.get("/api/channel", { preHandler: requireSession }, async (req, reply) => {
     const channel = await prisma.channel.findUnique({
       where: { twitchUserId: req.session!.twitchUserId },
@@ -87,7 +99,7 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
         status: channel.status,
         isLive: channel.isLive,
         lastEventAt: channel.lastEventAt,
-        widgetConfigured: Boolean(channel.widgetTokenHash),
+        widgetUrl: `${env.PUBLIC_URL}/widget/#${await ensureWidgetToken(channel.id, channel.widgetToken)}`,
       },
       preview,
       widget: {
@@ -123,7 +135,7 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
       select: {
         id: true, status: true, text: true, voiceId: true, bits: true,
         requesterDisplayName: true, isAnonymous: true, rejectionReason: true,
-        truncated: true, durationSec: true, createdAt: true, playAttempts: true,
+        truncated: true, durationSec: true, createdAt: true,
         finishedAt: true, priority: true,
       },
     });
@@ -135,7 +147,7 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
     const backend = await backendStatus();
     const [voiceCount, selectable] = await Promise.all([
       prisma.voice.count({ where: { available: true } }),
-      prisma.voice.count({ where: { available: true, riskTag: "fictional" } }),
+      prisma.voice.count({ where: { available: true, hidden: false } }),
     ]);
     return {
       backend, // Fish Audio S2 readiness — NOT plomtts /health, which is a static lie
@@ -146,38 +158,24 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
   });
 
   /**
-   * Rotate the widget token and return the OBS URL.
+   * Escape hatch only — NOT part of the normal flow.
    *
-   * The raw token is shown EXACTLY ONCE — only its sha256 is stored. The
-   * previous token keeps working for a grace window so clicking rotate
-   * mid-broadcast never dead-airs a live stream.
+   * The widget URL is permanent by design; there is no rotation UI. This exists
+   * for the one case that actually warrants it: the URL leaked somewhere it
+   * should not have. Issuing a new one immediately breaks the OBS source until
+   * it is re-pasted, which is exactly why it is not a button anyone can hit by
+   * accident.
    */
-  app.post("/api/widget/rotate", { preHandler: [requireSession, requireCsrf] }, async (req, reply) => {
+  app.post("/api/widget/reset", { preHandler: [requireSession, requireCsrf] }, async (req, reply) => {
     const channel = await prisma.channel.findUnique({
       where: { twitchUserId: req.session!.twitchUserId },
-      select: { id: true, widgetTokenHash: true },
+      select: { id: true },
     });
     if (!channel) return reply.code(404).send({ error: "no_channel" });
-
-    const { raw, hash, prefix } = mintWidgetToken();
-    await prisma.channel.update({
-      where: { id: channel.id },
-      data: {
-        widgetTokenHash: hash,
-        widgetTokenPrefix: prefix,
-        widgetTokenIssuedAt: new Date(),
-        widgetPrevTokenHash: channel.widgetTokenHash,
-        widgetPrevExpiresAt: channel.widgetTokenHash ? new Date(Date.now() + 10 * 60_000) : null,
-      },
-    });
-    bus.broadcast(channel.id, { type: "revoked", graceUntil: Date.now() + 10 * 60_000 });
-    return {
-      // The token lives in the URL FRAGMENT: a fragment is never sent to the
-      // server, so it cannot land in an access log or a Referer header.
-      url: `${env.PUBLIC_URL}/widget/#${raw}`,
-      prefix,
-      graceMinutes: channel.widgetTokenHash ? 10 : 0,
-    };
+    const token = mintWidgetToken();
+    await prisma.channel.update({ where: { id: channel.id }, data: { widgetToken: token } });
+    recordEvent({ type: "dashboard.action", channelId: channel.id, props: { action: "widget_reset" } });
+    return { url: `${env.PUBLIC_URL}/widget/#${token}` };
   });
 
   /** Dashboard "Test" button — bypasses the bits minimum, still normalized. */
@@ -287,11 +285,21 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
       bool("showAuthor");
       if (typeof body.anchor === "string" && /^[tmb][lcr]$/.test(body.anchor)) next.anchor = body.anchor;
 
-      await prisma.channelSettings.update({
+      const saved = await prisma.channelSettings.update({
         where: { channelId: channel.id },
         data: { overlay: next as Prisma.InputJsonValue },
       });
-      bus.broadcast(channel.id, { type: "settings-changed" });
+      // Push the resolved settings, not a bare "something changed": the SSE
+      // event name is the bus type, so a payload-free notification could never
+      // reach the widget's `settings` handler and live tweaks only landed on
+      // reload.
+      bus.broadcast(channel.id, {
+        type: "settings",
+        settings: overlaySettings(saved.overlay as Record<string, unknown>, {
+          volume: saved.volume,
+          interItemGapMs: saved.interItemGapMs,
+        }),
+      });
       return { overlay: next };
     },
   );
@@ -317,7 +325,7 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
         select: {
           id: true, status: true, text: true, voiceId: true, bits: true,
           requesterDisplayName: true, isAnonymous: true, rejectionReason: true,
-          truncated: true, durationSec: true, createdAt: true, playAttempts: true,
+          truncated: true, durationSec: true, createdAt: true,
           finishedAt: true, priority: true,
         },
       });
@@ -416,21 +424,11 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
         select: { id: true },
       });
       if (!channel) return reply.code(404).send({ error: "no_channel" });
-      const n = await prisma.message.updateMany({
-        where: {
-          id: req.params.id,
-          channelId: channel.id,
-          status: { in: ["PENDING", "HELD", "GENERATING", "READY", "PLAYING"] },
-        },
-        // Bumping leaseSeq is what actually stops a widget mid-clip: its next
-        // heartbeat fails the leaseSeq check and returns 409, which reaches it
-        // even if its SSE stream is dead.
-        data: { status: "SKIPPED", finishedAt: new Date(), leaseSeq: { increment: 1 }, leaseOwner: null, leaseExpiresAt: null },
-      });
-      bus.broadcast(channel.id, { type: "control", action: "skip", itemId: req.params.id, nonce: String(Date.now()) });
-      bus.broadcast(channel.id, { type: "queue-changed" });
+      // The server owns playback, so a skip is just a state change plus a stop
+      // pushed to every listener.
+      const n = await skipCurrent(channel.id, req.params.id);
       recordEvent({ type: "message.skipped", channelId: channel.id, messageId: req.params.id, props: { by: "streamer" } });
-      return { skipped: n.count };
+      return { skipped: n };
     },
   );
 
@@ -475,12 +473,8 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
           attempts: 0,
           priority,
           expiresAt: new Date(Date.now() + 10 * 60_000),
-          playAttempts: 0,
-          playedMs: 0,
           finishedAt: null,
           error: null,
-          leaseOwner: null,
-          leaseExpiresAt: null,
         },
       });
       bus.broadcast(channel.id, { type: "wake", reason: "bumped" });
@@ -490,13 +484,12 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
     },
   );
 
-  /** Admin-only: the full risk breakdown, so the policy is auditable. */
+  /** Admin-only: every cached voice, including the hidden ones. */
   app.get("/api/voices/policy", { preHandler: requireSession }, async (req, reply) => {
     if (!req.session!.isAdmin) return reply.code(403).send({ error: "admin_only" });
-    const rows = await prisma.voice.findMany({ orderBy: [{ riskTag: "asc" }, { name: "asc" }] });
+    const rows = await prisma.voice.findMany({ orderBy: [{ hidden: "asc" }, { name: "asc" }] });
     return {
-      voices: rows.map((v) => ({ id: v.id, name: v.name, riskTag: v.riskTag, available: v.available })),
-      classified: Object.keys(VOICE_RISK).length,
+      voices: rows.map((v) => ({ id: v.id, name: v.name, hidden: v.hidden, available: v.available })),
     };
   });
 

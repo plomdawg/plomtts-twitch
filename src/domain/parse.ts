@@ -106,7 +106,7 @@ export interface VoiceCandidate {
 }
 
 export interface ParseContext {
-  /** Selectable voices only — anything held back by risk policy must not be here. */
+  /** Selectable voices only — hidden voices must not be here. */
   voices: VoiceCandidate[];
   /** slug -> voice id. Keys are re-slugified defensively; unknown ids are ignored. */
   aliases: Record<string, string>;

@@ -3,8 +3,6 @@ import {
   TRANSITIONS,
   canTransition,
   isTerminal,
-  SELECTABLE_RISKS,
-  PERMANENTLY_DENIED_RISKS,
   type MessageStatus,
 } from "../../src/contracts/index.js";
 
@@ -57,21 +55,5 @@ describe("message state machine", () => {
   it("routes approval through HELD without skipping generation", () => {
     expect(canTransition("HELD", "PENDING")).toBe(true);
     expect(canTransition("HELD", "READY")).toBe(false);
-  });
-});
-
-describe("voice policy", () => {
-  it("exposes only fictional voices in v1", () => {
-    expect([...SELECTABLE_RISKS]).toEqual(["fictional"]);
-  });
-
-  it("never exposes real people, including the channel owner's own voice", () => {
-    for (const r of ["real_public_figure", "real_private", "channel_owner", "political"] as const) {
-      expect(SELECTABLE_RISKS).not.toContain(r);
-    }
-  });
-
-  it("keeps political voices on a permanent denylist", () => {
-    expect([...PERMANENTLY_DENIED_RISKS]).toEqual(["political"]);
   });
 });
