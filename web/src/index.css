@@ -1,0 +1,46 @@
+@import "tailwindcss";
+
+/* Shared palette with services/tts-web so the two plom surfaces feel like one
+   product. Accent is plom purple, deliberately NOT Twitch purple. */
+@theme {
+  --color-bg: #0e0e14;
+  --color-surface: #17171f;
+  --color-card: #1f1f2b;
+  --color-cardhover: #262633;
+  --color-line: #2a2a3a;
+  --color-accent: #7c4dff;
+  --color-accentdim: #5c35c0;
+  --color-ink: #e0e0ee;
+  --color-muted: #6b6b88;
+  --color-danger: #ef5350;
+  --color-ok: #3ddc97;
+  --color-warn: #ffb547;
+}
+
+html {
+  color-scheme: dark;
+}
+body {
+  background: var(--color-bg);
+  color: var(--color-ink);
+  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  min-height: 100dvh;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Ambient wash so the page isn't a flat rectangle of near-black. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(60rem 40rem at 15% -10%, rgba(124, 77, 255, 0.13), transparent 60%),
+    radial-gradient(45rem 35rem at 100% 0%, rgba(61, 220, 151, 0.06), transparent 55%);
+}
+
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+.dot-live { animation: pulse-dot 2s ease-in-out infinite; }

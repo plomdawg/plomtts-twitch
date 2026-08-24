@@ -47,6 +47,7 @@ export interface EventProps {
   by?: string;
   parse?: string;
   subType?: string;
+  via?: string;
   textLen?: number;
   audioSeconds?: number;
   bytes?: number;

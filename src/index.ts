@@ -5,6 +5,7 @@ import { buildApp } from "./app.js";
 import { startMetricsServer } from "./metrics/server.js";
 import { recordEvent, shutdownEvents } from "./analytics/events.js";
 import { setKnownChannels } from "./metrics/labels.js";
+import { syncVoices } from "./tts/voices.js";
 
 async function main(): Promise<void> {
   logger.info(
@@ -20,6 +21,13 @@ async function main(): Promise<void> {
 
   const metricsApp = await startMetricsServer();
   logger.info({ port: env.METRICS_PORT }, "metrics server listening");
+
+  // Warm the voice cache. Deliberately NOT awaited: plomtts /voices blocks
+  // behind any in-flight generation and can take ~5 min during a GPU cold
+  // start, and the app must come up and serve /api/health regardless.
+  void syncVoices().catch((err) =>
+    logger.warn({ err }, "initial voice sync failed; retrying on the next refresh"),
+  );
 
   const app = await buildApp();
   await app.listen({ host: env.HOST, port: env.PORT });

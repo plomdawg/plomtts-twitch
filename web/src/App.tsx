@@ -1,0 +1,316 @@
+import { useEffect, useState } from "react";
+import { api, type Me, type Voice, type Status } from "./api";
+
+const CHEER_EXAMPLE = "cheer100 Kratos: hello chat";
+
+export default function App() {
+  const [me, setMe] = useState<Me | null>(null);
+  const [voices, setVoices] = useState<Voice[]>([]);
+  const [status, setStatus] = useState<Status | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    api<Me>("/api/auth/me").then(setMe).catch((e) => setErr(String(e.message)));
+    api<{ voices: Voice[] }>("/api/voices").then((r) => setVoices(r.voices)).catch(() => {});
+    const tick = () => api<Status>("/api/status").then(setStatus).catch(() => {});
+    tick();
+    const t = setInterval(tick, 15_000);
+    return () => clearInterval(t);
+  }, []);
+
+  if (err) return <Shell><Panel tone="danger">Couldn’t reach the API: {err}</Panel></Shell>;
+  if (!me) return <Shell><div className="text-muted">Loading…</div></Shell>;
+
+  return (
+    <Shell me={me} status={status}>
+      {!me.authenticated ? (
+        <Landing configured={me.twitchConfigured} voices={voices} />
+      ) : !me.channel ? (
+        <Pending login={me.user!.login} />
+      ) : (
+        <Dashboard me={me} voices={voices} status={status} />
+      )}
+    </Shell>
+  );
+}
+
+/* ─────────────────────────── layout ─────────────────────────── */
+
+function Shell({
+  children,
+  me,
+  status,
+}: {
+  children: React.ReactNode;
+  me?: Me;
+  status?: Status | null;
+}) {
+  return (
+    <div className="relative min-h-dvh">
+      <header className="sticky top-0 z-10 border-b border-line bg-bg/80 backdrop-blur-xl">
+        <div className="mx-auto flex max-w-5xl items-center gap-3 px-5 py-3.5">
+          <Logo />
+          <div className="min-w-0">
+            <div className="text-[15px] font-semibold leading-tight tracking-tight">
+              plomtts <span className="text-muted">·</span> twitch
+            </div>
+            <div className="truncate text-[11px] leading-tight text-muted">
+              bits become a voice on your stream
+            </div>
+          </div>
+          <div className="ml-auto flex items-center gap-2">
+            {status && <BackendPill ready={status.backend.ready} />}
+            {me?.authenticated && (
+              <>
+                <span className="hidden text-xs text-muted sm:inline">{me.user!.displayName}</span>
+                <button
+                  onClick={() =>
+                    api("/api/auth/logout", { method: "POST" }).then(() => location.reload())
+                  }
+                  className="rounded-lg border border-line px-2.5 py-1.5 text-xs text-muted transition hover:border-accent/50 hover:text-ink"
+                >
+                  Sign out
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </header>
+      <main className="relative mx-auto max-w-5xl px-5 py-8">{children}</main>
+      <footer className="mx-auto max-w-5xl px-5 pb-10 text-[11px] text-muted">
+        {status && (
+          <>
+            build <span className="font-mono">{status.version}</span> ·{" "}
+          </>
+        )}
+        bits go to the streamer through Twitch — this service never touches money
+      </footer>
+    </div>
+  );
+}
+
+function Logo() {
+  return (
+    <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-accent to-accentdim shadow-[0_6px_18px_-6px] shadow-accent/70">
+      <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="white" strokeWidth="2.2" strokeLinecap="round">
+        <path d="M6 9v6M10 5v14M14 8v8M18 11v2" />
+      </svg>
+    </div>
+  );
+}
+
+function BackendPill({ ready }: { ready: boolean }) {
+  return (
+    <span
+      title={
+        ready
+          ? "Fish Audio S2 is warm and answering"
+          : "Voice engine cold — first generation takes ~5 minutes while it warms up"
+      }
+      className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] ${
+        ready ? "border-ok/30 bg-ok/10 text-ok" : "border-warn/30 bg-warn/10 text-warn"
+      }`}
+    >
+      <span className={`size-1.5 rounded-full ${ready ? "bg-ok dot-live" : "bg-warn"}`} />
+      {ready ? "voice engine ready" : "warming up"}
+    </span>
+  );
+}
+
+function Panel({
+  children,
+  tone = "default",
+  className = "",
+}: {
+  children: React.ReactNode;
+  tone?: "default" | "danger" | "accent";
+  className?: string;
+}) {
+  const tones = {
+    default: "border-line bg-card",
+    danger: "border-danger/40 bg-danger/10",
+    accent: "border-accent/40 bg-accent/10",
+  } as const;
+  return (
+    <div className={`rounded-2xl border p-5 ${tones[tone]} ${className}`}>{children}</div>
+  );
+}
+
+/* ─────────────────────────── screens ─────────────────────────── */
+
+function Landing({ configured, voices }: { configured: boolean; voices: Voice[] }) {
+  return (
+    <div className="space-y-8">
+      <section className="space-y-4">
+        <h1 className="max-w-2xl text-3xl font-semibold leading-[1.15] tracking-tight sm:text-4xl">
+          Your chat cheers.
+          <br />
+          <span className="bg-gradient-to-r from-accent to-[#b79cff] bg-clip-text text-transparent">
+            Your stream talks back.
+          </span>
+        </h1>
+        <p className="max-w-xl text-[15px] leading-relaxed text-muted">
+          Viewers cheer bits with a message and it’s spoken live on stream in the voice they
+          picked, with an on-screen card. You keep a queue, a skip button, and a kill switch.
+        </p>
+        <div className="inline-flex items-center gap-2 rounded-xl border border-line bg-surface px-3.5 py-2.5 font-mono text-sm">
+          <span className="text-accent">{CHEER_EXAMPLE.split(" ")[0]}</span>
+          <span className="text-ink">{CHEER_EXAMPLE.split(" ").slice(1).join(" ")}</span>
+        </div>
+        <div className="pt-2">
+          {configured ? (
+            <a
+              href="/api/auth/twitch/login"
+              className="inline-flex items-center gap-2.5 rounded-xl bg-[#9146FF] px-5 py-3 text-[15px] font-semibold text-white transition hover:brightness-110"
+            >
+              <svg viewBox="0 0 24 24" className="size-5" fill="currentColor">
+                <path d="M4.3 0 1 3.3v17.4h5.7V24l3.3-3.3h4.7L21 14.4V0H4.3zm14.7 13.4-3.3 3.3h-5.7L7 19.7v-3H3.3V1.7H19v11.7zM15.4 5.7v6h-2v-6h2zm-5 0v6h-2v-6h2z" />
+              </svg>
+              Sign in with Twitch
+            </a>
+          ) : (
+            <Panel tone="danger" className="max-w-xl text-sm">
+              Twitch isn’t configured on this server yet — set{" "}
+              <code className="font-mono text-xs">TWITCH_CLIENT_ID</code> and{" "}
+              <code className="font-mono text-xs">TWITCH_CLIENT_SECRET</code>.
+            </Panel>
+          )}
+        </div>
+      </section>
+
+      {voices.length > 0 && (
+        <section className="space-y-3">
+          <SectionTitle
+            title="Available voices"
+            hint={`${voices.length} character voices`}
+          />
+          <VoiceGrid voices={voices} />
+          <p className="max-w-2xl text-xs leading-relaxed text-muted">
+            Only fictional character voices are offered. Voices cloned from real people aren’t
+            available here — a clip of a real person’s voice saying something they never said
+            follows the <em>streamer</em> around, not us.
+          </p>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function Pending({ login }: { login: string }) {
+  return (
+    <Panel className="max-w-xl space-y-2">
+      <h2 className="text-lg font-semibold">Not enabled yet</h2>
+      <p className="text-sm leading-relaxed text-muted">
+        You’re signed in as <span className="text-ink">{login}</span>, but this channel isn’t on
+        the allowlist. The service is running on a single home GPU that also drives a house
+        voice assistant, so channels are enabled one at a time.
+      </p>
+    </Panel>
+  );
+}
+
+function Dashboard({
+  me,
+  voices,
+  status,
+}: {
+  me: Me;
+  voices: Voice[];
+  status: Status | null;
+}) {
+  const ch = me.channel!;
+  return (
+    <div className="space-y-8">
+      <div className="flex flex-wrap items-center gap-3">
+        {ch.profileImageUrl && (
+          <img src={ch.profileImageUrl} alt="" className="size-12 rounded-xl border border-line" />
+        )}
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight">{ch.displayName}</h1>
+          <div className="text-xs text-muted">twitch.tv/{ch.login}</div>
+        </div>
+        <span
+          className={`ml-auto rounded-full border px-3 py-1 text-xs ${
+            ch.status === "ACTIVE"
+              ? "border-ok/30 bg-ok/10 text-ok"
+              : "border-warn/30 bg-warn/10 text-warn"
+          }`}
+        >
+          {ch.status.toLowerCase()}
+        </span>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Stat label="Queue" value="0" hint="nothing waiting" />
+        <Stat label="Voices" value={String(status?.voices.selectable ?? voices.length)} hint="selectable" />
+        <Stat
+          label="GPU politeness"
+          value={`${((status?.politenessGapMs ?? 1500) / 1000).toFixed(1)}s`}
+          hint="gap between generations"
+        />
+      </div>
+
+      <Panel tone="accent" className="space-y-1.5">
+        <h2 className="text-sm font-semibold">Cheer ingestion isn’t live yet</h2>
+        <p className="text-sm leading-relaxed text-muted">
+          Sign-in, the voice catalogue and the queue are wired up. Connecting to Twitch EventSub
+          and playing audio through OBS is the next step.
+        </p>
+      </Panel>
+
+      <section className="space-y-3">
+        <SectionTitle title="Voices your chat can pick" hint={`${voices.length} available`} />
+        <VoiceGrid voices={voices} />
+      </section>
+    </div>
+  );
+}
+
+/* ─────────────────────────── bits ─────────────────────────── */
+
+function SectionTitle({ title, hint }: { title: string; hint?: string }) {
+  return (
+    <div className="flex items-baseline gap-3">
+      <h2 className="text-[13px] font-semibold uppercase tracking-[0.14em] text-muted">{title}</h2>
+      {hint && <span className="text-xs text-muted/70">{hint}</span>}
+      <div className="ml-1 h-px flex-1 bg-line" />
+    </div>
+  );
+}
+
+function Stat({ label, value, hint }: { label: string; value: string; hint: string }) {
+  return (
+    <div className="rounded-2xl border border-line bg-card p-4">
+      <div className="text-[11px] uppercase tracking-[0.12em] text-muted">{label}</div>
+      <div className="mt-1 text-2xl font-semibold tabular-nums">{value}</div>
+      <div className="text-xs text-muted">{hint}</div>
+    </div>
+  );
+}
+
+function VoiceGrid({ voices }: { voices: Voice[] }) {
+  if (voices.length === 0) {
+    return <Panel className="text-sm text-muted">No voices available yet.</Panel>;
+  }
+  return (
+    <ul className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+      {voices.map((v) => (
+        <li
+          key={v.id}
+          className="group flex items-center gap-2.5 rounded-xl border border-line bg-card p-2.5 transition hover:border-accent/45 hover:bg-cardhover"
+        >
+          <img
+            src={v.avatarUrl}
+            alt=""
+            loading="lazy"
+            className="size-9 shrink-0 rounded-lg object-cover ring-1 ring-line"
+          />
+          <div className="min-w-0">
+            <div className="truncate text-[13px] font-medium">{v.name}</div>
+            <div className="truncate font-mono text-[10px] text-muted">{v.slug}</div>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
