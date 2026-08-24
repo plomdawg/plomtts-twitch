@@ -1,4 +1,4 @@
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyBaseLogger } from "fastify";
 import { registry } from "./registry.js";
 import { refreshCollectedGauges } from "./collectors.js";
 import { logger } from "../log/logger.js";
@@ -22,7 +22,9 @@ import { prisma } from "../db.js";
  */
 export async function startMetricsServer(): Promise<FastifyInstance> {
   const app = Fastify({
-    logger: logger.child({ component: "metrics-server" }),
+    // Fastify 5: a pre-built logger INSTANCE goes in loggerInstance.
+    // `logger:` only accepts a plain config object and throws on an instance.
+    loggerInstance: logger.child({ component: "metrics-server" }) as FastifyBaseLogger,
     disableRequestLogging: true, // 4 scrapes/min forever is pure log noise
   });
 

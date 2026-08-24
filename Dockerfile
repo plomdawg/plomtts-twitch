@@ -15,6 +15,9 @@ RUN npm ci
 COPY tsconfig.json ./
 COPY src ./src
 COPY web ./web
+# The widget is plain static files (no build step); the dashboard SPA builds
+# into public/app.
+COPY public ./public
 RUN npm run build
 
 # Drop dev deps but keep the generated client (it lives under src/, and the
@@ -24,6 +27,12 @@ RUN npm prune --omit=dev
 
 FROM node:22-alpine AS runner
 WORKDIR /app
+# Stamped at build time so plomtts_twitch_build_info and every log line say
+# exactly what is deployed.
+ARG APP_VERSION=dev
+ARG GIT_COMMIT=unknown
+ENV APP_VERSION=$APP_VERSION
+ENV GIT_COMMIT=$GIT_COMMIT
 ENV NODE_ENV=production
 ENV PORT=8000
 ENV HOST=0.0.0.0
@@ -35,6 +44,10 @@ RUN apk add --no-cache openssl ffmpeg
 
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
+# The Prisma client is generated to src/generated/ (outside node_modules, which
+# `npm prune` would strip) and tsc excludes it, so it never lands in dist/ on
+# its own. Compiled dist/db.js imports ./generated/prisma/index.js — put it there.
+COPY --from=builder /app/src/generated ./dist/generated
 COPY --from=builder /app/prisma ./prisma
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/public ./public

@@ -8,7 +8,7 @@ import { setKnownChannels } from "./metrics/labels.js";
 
 async function main(): Promise<void> {
   logger.info(
-    { version: env.APP_VERSION, commit: env.GIT_COMMIT, node: process.versions.node },
+    { version: env.APP_VERSION, node: process.versions.node },
     "starting plomtts-twitch",
   );
 

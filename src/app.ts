@@ -1,4 +1,4 @@
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyBaseLogger } from "fastify";
 import { ulid } from "ulid";
 import { logger } from "./log/logger.js";
 import metricsHttpPlugin from "./metrics/httpPlugin.js";
@@ -12,7 +12,11 @@ import { registerHealthRoute } from "./health/basic.js";
  */
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
-    logger,
+    // Fastify 5: pre-built instance → loggerInstance, not logger.
+    // Cast keeps Fastify's logger generic at its default FastifyBaseLogger; a
+    // concrete pino Logger would make every plugin's FastifyInstance type
+    // incompatible with this one.
+    loggerInstance: logger as FastifyBaseLogger,
     // ULIDs: sortable and short. The prefix makes a grep for req_ vs msg_
     // unambiguous when both appear on one line.
     genReqId: () => `req_${ulid()}`,
@@ -24,6 +28,11 @@ export async function buildApp(): Promise<FastifyInstance> {
     // Fastify logs two lines per request by default. At widget-heartbeat rates
     // that is most of the log volume and none of the value; completions are
     // logged selectively instead.
+    // Fastify logs two lines per request by default. At widget-heartbeat rates
+    // that is most of the log volume and none of the value; completions are
+    // logged selectively instead.
+    // (Deprecated in favour of logController in Fastify 6; that option is not a
+    // partial type, so migrating means supplying all 10 fields. Revisit at v6.)
     disableRequestLogging: true,
   });
 
