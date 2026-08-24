@@ -2,6 +2,8 @@ import Fastify, { type FastifyInstance, type FastifyBaseLogger } from "fastify";
 import fastifyStatic from "@fastify/static";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { ulid } from "ulid";
 import { logger } from "./log/logger.js";
 import metricsHttpPlugin from "./metrics/httpPlugin.js";
@@ -71,12 +73,17 @@ export async function buildApp(): Promise<FastifyInstance> {
     // Dotfiles are never served, so a stray .env under public/ still 404s.
     dotfiles: "deny",
     setHeaders(res, filePath) {
-      // Hashed Vite bundle assets are immutable; HTML must never be cached or
-      // an OBS source pins an old widget across a deploy.
-      if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+      const isWidget = filePath.includes(`${path.sep}widget${path.sep}`);
+      if (isWidget || filePath.endsWith(".html")) {
+        // The widget's filenames are NOT content-hashed, and it runs for hours
+        // inside an OBS source that nobody reloads. Sending no explicit header
+        // let Cloudflare apply its 4-hour default to widget.js/widget.css, so a
+        // deploy silently did not reach a live overlay — the streamer would be
+        // running old code with no indication. Correctness beats a few KB.
+        res.setHeader("cache-control", "no-store, must-revalidate");
+      } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+        // Vite output IS content-hashed, so it is safe to cache forever.
         res.setHeader("cache-control", "public, max-age=31536000, immutable");
-      } else if (filePath.endsWith(".html")) {
-        res.setHeader("cache-control", "no-store");
       }
     },
   });
@@ -91,8 +98,38 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   // The OBS browser source. Served with no-store so a scene switch always picks
   // up the current build instead of pinning a stale widget across a deploy.
-  const sendWidget = (reply: import("fastify").FastifyReply) =>
-    reply.type("text/html").header("cache-control", "no-store").sendFile("widget/index.html");
+  /**
+   * Serve the widget shell with its asset URLs stamped by build.
+   *
+   * Belt and braces with the no-store header above: a versioned URL busts any
+   * intermediary cache we do not control, so a deploy always reaches a live OBS
+   * source even if something upstream ignores cache-control.
+   */
+  const widgetHtml = (() => {
+    let cached: string | null = null;
+    return async (): Promise<string> => {
+      if (cached && env.NODE_ENV === "production") return cached;
+      const dir = path.join(PUBLIC_DIR, "widget");
+      const [raw, js, css] = await Promise.all([
+        readFile(path.join(dir, "index.html"), "utf8"),
+        readFile(path.join(dir, "widget.js")).catch(() => Buffer.alloc(0)),
+        readFile(path.join(dir, "widget.css")).catch(() => Buffer.alloc(0)),
+      ]);
+      // Stamp by CONTENT, not by GIT_COMMIT. A commit hash does not change on a
+      // rebuild without a commit, and does change on commits that never touched
+      // the widget — so it both failed to bust a stale asset and busted caches
+      // pointlessly. A content hash is right in every case.
+      const v = createHash("sha256").update(js).update(css).digest("hex").slice(0, 12);
+      cached = raw.replace(/(widget\.(?:js|css))(\?[^"']*)?/g, `$1?v=${v}`);
+      return cached;
+    };
+  })();
+
+  const sendWidget = async (reply: import("fastify").FastifyReply) =>
+    reply
+      .type("text/html")
+      .header("cache-control", "no-store, must-revalidate")
+      .send(await widgetHtml());
   app.get("/widget", async (_req, reply) => sendWidget(reply));
   app.get("/widget/", async (_req, reply) => sendWidget(reply));
 

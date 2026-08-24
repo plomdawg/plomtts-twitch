@@ -22,7 +22,7 @@
 
   /* settings-driven, written by JS */
   --scale: 1;
-  --maxw: 26rem;
+  --maxw: 60rem;
   --pad: 1.25rem;
   --lines: 4;
 
@@ -90,9 +90,21 @@ body[data-anchor$="r"] #stage { justify-content: flex-end; }
   display: grid;
   grid-template-columns: 0.25rem 1fr;
   box-sizing: border-box;
+  /* Fill the source rather than shrink to the text.
+   *
+   * vw is deliberate HERE (and only here): the rem-based cap scales with
+   * --scale, so on its own it never tracked the box and a short message
+   * rendered as a small pill in the corner. A viewport fraction makes the card
+   * occupy the same share of the source at any size, which is what makes the
+   * default 800x600 browser source look right untouched.
+   *
+   * min-width keeps "gg" from collapsing to a stub; max-content still lets a
+   * genuinely long message stop short of the edge. */
   width: max-content;
-  max-width: var(--maxw);
-  min-width: 11rem;
+  /* Pure vw: --scale is already width-proportional, so a rem floor tracks the
+   * same axis and only ever binds first, capping the fill short. */
+  min-width: 74vw;
+  max-width: min(var(--maxw), 94vw);
   border-radius: 0.5rem;
   overflow: hidden;
   isolation: isolate;

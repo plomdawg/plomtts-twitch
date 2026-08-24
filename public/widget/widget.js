@@ -201,7 +201,7 @@
     const s = state.settings;
     const anchor = /^(t|m|b)(l|c|r)$/.test(String(s.anchor)) ? s.anchor : "bl";
     body.setAttribute("data-anchor", anchor);
-    root.style.setProperty("--maxw", clamp(num(s.maxWidthRem, 26), 8, 80) + "rem");
+    root.style.setProperty("--maxw", clamp(num(s.maxWidthRem, 60), 8, 120) + "rem");
     root.style.setProperty("--pad", clamp(num(s.padRem, 1.25), 0, 12) + "rem");
     root.style.setProperty("--lines", String(clamp(Math.round(num(s.lines, 4)), 1, 20)));
     recomputeScale();
@@ -214,7 +214,19 @@
    * is rem, so this one number resizes the entire overlay.
    */
   function recomputeScale() {
-    const fit = clamp(window.innerHeight / 1080, 0.75, 2);
+    // Scale off WIDTH against a 960px design baseline, not height against 1080.
+    //
+    // An OBS browser source sits on the canvas at its own size — the default is
+    // 800x600 and most people never change it. Scaling off 1080 meant that box
+    // rendered at the 0.75 floor and the card filled ~39% of it, which reads as
+    // "tiny" no matter how the source is then positioned.
+    //
+    // Width-proportional scaling makes the overlay RESOLUTION-INDEPENDENT: the
+    // card occupies the same fraction of the source at 800x600 as at 1920x1080,
+    // so the default source looks right with no setup. A larger source is then
+    // purely a sharpness win, which is the honest tradeoff to put in front of
+    // someone during onboarding.
+    const fit = clamp(window.innerWidth / 880, 0.6, 3);
     const user = clamp(num(state.settings.scale, 1), 0.25, 4);
     root.style.setProperty("--scale", (fit * user).toFixed(4));
   }

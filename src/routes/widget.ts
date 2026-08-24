@@ -154,7 +154,7 @@ function overlaySettings(s: Record<string, unknown> | null | undefined, base: {
     showAuthor: bool("showAuthor", true),
     anchor: (typeof o.anchor === "string" ? o.anchor : "bl") as WidgetSettings["anchor"],
     scale: num("scale", 1),
-    maxWidthRem: num("maxWidthRem", 45),
+    maxWidthRem: num("maxWidthRem", 60),
     padRem: num("padRem", 2.5),
     lines: num("lines", 6),
     theme: typeof o.theme === "string" ? o.theme : "default",
