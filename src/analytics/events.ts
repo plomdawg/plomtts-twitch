@@ -44,6 +44,8 @@ export interface EventProps {
   reason?: string;
   outcome?: string;
   action?: string;
+  /** Bounded enum-ish setting value, e.g. a BitsMode. Never free text. */
+  mode?: string;
   by?: string;
   parse?: string;
   subType?: string;

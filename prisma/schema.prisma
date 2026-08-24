@@ -83,6 +83,16 @@ enum CostMode {
   PER_CHAR
 }
 
+/// How `minBits` is compared against what the viewer actually cheered.
+///
+/// AT_LEAST is the sane default — a bigger cheer should never be turned away.
+/// EXACT exists because a fixed price is a real thing to want: it makes TTS
+/// cost one specific amount, so `cheer100` speaks and `cheer500` does not.
+enum BitsMode {
+  AT_LEAST
+  EXACT
+}
+
 model ChannelSettings {
   channelId String  @id
   channel   Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
@@ -95,7 +105,11 @@ model ChannelSettings {
 
   // ── cost ──
   costMode    CostMode @default(FLAT)
+  /// The bits threshold. Its MEANING depends on bitsMode, so the name is only
+  /// accurate in the AT_LEAST case — kept as-is because renaming the column
+  /// would cost a destructive migration for a cosmetic gain.
   minBits     Int      @default(100)
+  bitsMode    BitsMode @default(AT_LEAST)
   charsPerBit Float    @default(3)
 
   // ── text policy ──

@@ -123,8 +123,14 @@ export async function ingest(
   if (input.isAnonymous && !s.allowAnonymous) {
     return reject("blocked_user", input.rawText);
   }
-  if (!bypass && input.bits < s.minBits) {
-    return reject("below_min_bits", input.rawText);
+  if (!bypass) {
+    // AT_LEAST is a floor; EXACT is a price. Distinct reasons because they are
+    // different mistakes to make and the fix differs: "cheer more" versus
+    // "cheer this precise amount".
+    const meets = s.bitsMode === "EXACT" ? input.bits === s.minBits : input.bits >= s.minBits;
+    if (!meets) {
+      return reject(s.bitsMode === "EXACT" ? "wrong_bits_amount" : "below_min_bits", input.rawText);
+    }
   }
 
   // Cooldown — an indexed max(createdAt) lookup, no separate table.

@@ -261,6 +261,57 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
   );
 
   /**
+   * Channel settings the streamer actually needs to change.
+   *
+   * Deliberately a tight allowlist rather than a passthrough: this row also
+   * holds the moderation switches, and a generic "PATCH whatever you send" over
+   * a table that gates what a live broadcast says out loud is not a shape worth
+   * having. Extend it a field at a time.
+   */
+  app.patch<{ Body: { minBits?: number; bitsMode?: string } }>(
+    "/api/settings",
+    { preHandler: [requireSession, requireCsrf] },
+    async (req, reply) => {
+      const channel = await prisma.channel.findUnique({
+        where: { twitchUserId: req.session!.twitchUserId },
+        select: { id: true },
+      });
+      if (!channel) return reply.code(404).send({ error: "no_channel" });
+
+      const data: { minBits?: number; bitsMode?: "AT_LEAST" | "EXACT" } = {};
+
+      if (req.body?.minBits !== undefined) {
+        const n = Number(req.body.minBits);
+        if (!Number.isFinite(n)) return reply.code(400).send({ error: "bad_min_bits" });
+        // Floor of 1, not 0: at 0 an AT_LEAST comparison admits every chat
+        // message that reaches ingest, which would put unpaid chat on the GPU.
+        data.minBits = Math.min(1_000_000, Math.max(1, Math.round(n)));
+      }
+      if (req.body?.bitsMode !== undefined) {
+        if (req.body.bitsMode !== "AT_LEAST" && req.body.bitsMode !== "EXACT") {
+          return reply.code(400).send({ error: "bad_bits_mode" });
+        }
+        data.bitsMode = req.body.bitsMode;
+      }
+      if (Object.keys(data).length === 0) return reply.code(400).send({ error: "nothing_to_update" });
+
+      const updated = await prisma.channelSettings.update({
+        where: { channelId: channel.id },
+        data,
+        select: { minBits: true, bitsMode: true },
+      });
+      recordEvent({
+        type: "dashboard.action",
+        channelId: channel.id,
+        // Bounded values only — the threshold goes in `value`, never a free-text prop.
+        value: updated.minBits,
+        props: { action: "settings", mode: updated.bitsMode },
+      });
+      return updated;
+    },
+  );
+
+  /**
    * Live overlay tweaks. Applied to the running OBS source over SSE, so the
    * streamer can resize the card mid-stream without touching OBS.
    */

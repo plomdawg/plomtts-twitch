@@ -83,6 +83,10 @@ export interface Viewport {
   w: number; h: number; dpr: number; obs: boolean; obsVersion: string | null;
 }
 
+export type BitsMode = "AT_LEAST" | "EXACT";
+
+export interface BitsRule { minBits: number; bitsMode: BitsMode }
+
 export interface PreviewState {
   on: boolean;
   until: number | null;

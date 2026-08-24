@@ -48,6 +48,8 @@ export type MessageSource = "BITS_USE" | "CHEER" | "CHAT_COMMAND" | "DASHBOARD_T
 
 export type RejectionReason =
   | "below_min_bits"
+  /** EXACT mode: they cheered a valid amount, just not THE amount. */
+  | "wrong_bits_amount"
   | "cooldown"
   | "queue_full"
   | "too_many_queued"

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type Voice, type QueueItem, type Stats, type WidgetPresence, type PreviewState } from "./api";
+import { api, type Voice, type QueueItem, type Stats, type WidgetPresence, type PreviewState, type BitsMode, type BitsRule } from "./api";
 
 /* ── Widget URL ─────────────────────────────────────────────── */
 
@@ -10,6 +10,7 @@ export function WidgetPanel({ url }: { url: string | null }) {
         <h3 className="text-sm font-semibold">OBS browser source</h3>
         <p className="mt-0.5 text-xs leading-relaxed text-muted">
           Add this as a Browser Source. Turn on &ldquo;Control audio via OBS&rdquo;.
+          Recommended Width is 2000 and Height is 400.
         </p>
       </div>
 
@@ -190,7 +191,7 @@ export function OverlayPanel({
                 Real messages still play over it.
               </>
             ) : (
-              <>Displays a silent sample card, in the voice picked for test messages, so you can position the source.</>
+              <>Displays a silent sample card, so you can position the source.</>
             )}
           </div>
         </div>
@@ -206,18 +207,6 @@ export function OverlayPanel({
           {scale.toFixed(2)}×
         </span>
       </div>
-
-      {vp ? (
-        <p className="text-xs text-muted">
-          Browser source is {vp.w}&times;{vp.h}
-          {vp.dpr !== 1 && ` @${vp.dpr}\u00d7`}
-          {vp.obsVersion && ` \u00b7 OBS browser ${vp.obsVersion}`}
-          {". "}
-          Match it to your canvas resolution for the sharpest text.
-        </p>
-      ) : (
-        <p className="text-xs text-muted">Connect the widget to see its resolution.</p>
-      )}
     </div>
   );
 }
@@ -509,5 +498,104 @@ export function HistoryPanel({
         <Row key={m.id} m={m} onReplay={onReplay} busyId={busyId} />
       ))}
     </ul>
+  );
+}
+
+/* ── Bits threshold ─────────────────────────────────────────── */
+
+/**
+ * The bits gate. Mounted only once the real values have loaded, so the initial
+ * state is never a placeholder that silently becomes the saved value — the same
+ * trap the voice dropdown fell into.
+ *
+ * Local state is intentionally NOT re-seeded from props: the dashboard polls
+ * every 3s and would otherwise overwrite whatever is half-typed in the input.
+ */
+export function ThresholdPanel({ initial, onSaved }: { initial: BitsRule; onSaved: () => void }) {
+  const [mode, setMode] = useState<BitsMode>(initial.bitsMode);
+  const [bits, setBits] = useState(String(initial.minBits));
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const parsed = Math.round(Number(bits));
+  const valid = Number.isFinite(parsed) && parsed >= 1;
+  const dirty = mode !== initial.bitsMode || parsed !== initial.minBits;
+
+  async function save() {
+    if (!valid || !dirty) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      await api<BitsRule>("/api/settings", {
+        method: "PATCH",
+        body: JSON.stringify({ minBits: parsed, bitsMode: mode }),
+      });
+      setMsg("Saved");
+      onSaved();
+    } catch (e: any) {
+      setMsg(e.message ?? "failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-3 rounded-2xl border border-line bg-card p-5">
+      <div>
+        <h3 className="text-sm font-semibold">Bits threshold</h3>
+        <p className="mt-0.5 text-xs text-muted">
+          How much a cheer must be worth before it is spoken on stream.
+        </p>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          aria-label="Threshold mode"
+          value={mode}
+          onChange={(e) => setMode(e.target.value as BitsMode)}
+          className="rounded-lg border border-line bg-bg px-3 py-2 text-sm outline-none focus:border-accent/60"
+        >
+          <option value="AT_LEAST">At least</option>
+          <option value="EXACT">Exactly</option>
+        </select>
+        <input
+          aria-label="Bits amount"
+          type="number"
+          min={1}
+          step={1}
+          value={bits}
+          onChange={(e) => setBits(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && save()}
+          className="w-28 rounded-lg border border-line bg-bg px-3 py-2 text-sm tabular-nums outline-none focus:border-accent/60"
+        />
+        <span className="text-xs text-muted">bits</span>
+        <button
+          onClick={save}
+          disabled={busy || !valid || !dirty}
+          className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white transition hover:brightness-110 disabled:opacity-40"
+        >
+          {busy ? "…" : "Save"}
+        </button>
+      </div>
+
+      {/* Spell out the rule rather than making the streamer infer it from the
+          words "at least" — the boundary is the whole point of this control. */}
+      <p className="text-xs text-muted">
+        {!valid ? (
+          <span className="text-danger">Must be 1 bit or more.</span>
+        ) : mode === "EXACT" ? (
+          <>
+            Only a cheer of <span className="text-ink tabular-nums">exactly {parsed}</span> bits is
+            spoken. A bigger cheer is turned away — use this to make TTS a fixed price.
+          </>
+        ) : (
+          <>
+            A cheer of <span className="text-ink tabular-nums">{parsed}</span> bits or more is
+            spoken; anything smaller is not.
+          </>
+        )}
+        {msg && <span className="ml-1 text-ink">{msg}</span>}
+      </p>
+    </div>
   );
 }

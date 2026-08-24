@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type Me, type Voice, type Status, type QueueItem, type WidgetPresence, type Stats, type PreviewState } from "./api";
-import { WidgetPanel, TestPanel, QueuePanel, HistoryPanel, QueueControls, BitsPanel, OverlayPanel, RANDOM_VOICE } from "./panels";
+import { api, type Me, type Voice, type Status, type QueueItem, type WidgetPresence, type Stats, type PreviewState, type BitsMode, type BitsRule } from "./api";
+import { WidgetPanel, TestPanel, QueuePanel, HistoryPanel, QueueControls, BitsPanel, OverlayPanel, ThresholdPanel, RANDOM_VOICE } from "./panels";
 
 const CHEER_EXAMPLE = "cheer100 Kratos: hey it's me, kratos";
 
@@ -231,6 +231,12 @@ function Dashboard({
    * that race whenever /api/auth/me resolved first.
    */
   const [voiceId, setVoiceId] = useState(RANDOM_VOICE);
+  /**
+   * Null until /api/channel answers. ThresholdPanel is mounted only once this
+   * is real, so its inputs never start on a placeholder that the streamer could
+   * then save as if it were the stored value.
+   */
+  const [bitsRule, setBitsRule] = useState<BitsRule | null>(null);
   const scaleTimer = useRef<number | undefined>(undefined);
   // A silently-swallowed fetch error is why an empty queue looked "normal"
   // while /api/queue was 500ing on every poll. Never hide a failing poll again.
@@ -244,7 +250,7 @@ function Dashboard({
     api<Stats>("/api/stats").then(setStats).catch(() => {});
     api<{
       channel: { widgetUrl: string };
-      settings: { queueEnabled: boolean; overlay?: { scale?: number } };
+      settings: { queueEnabled: boolean; overlay?: { scale?: number }; minBits: number; bitsMode: BitsMode };
       widget: WidgetPresence;
       preview: PreviewState;
     }>("/api/channel")
@@ -253,6 +259,7 @@ function Dashboard({
         setWidget(r.widget);
         setPreview(r.preview);
         setQueueEnabled(r.settings.queueEnabled);
+        setBitsRule({ minBits: r.settings.minBits, bitsMode: r.settings.bitsMode });
         // Don't stomp the slider mid-drag.
         if (scaleTimer.current === undefined && typeof r.settings.overlay?.scale === "number") {
           setScale(r.settings.overlay.scale);
@@ -395,6 +402,7 @@ function Dashboard({
 
       <div className="grid gap-4 lg:grid-cols-2">
         <WidgetPanel url={widgetUrl} />
+        {bitsRule && <ThresholdPanel initial={bitsRule} onSaved={refresh} />}
         <TestPanel voices={voices} voiceId={voiceId} onVoiceId={changeVoice} onSent={refresh} />
         <OverlayPanel
           widget={widget}
