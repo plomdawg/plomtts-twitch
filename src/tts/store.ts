@@ -41,6 +41,18 @@ export interface StoredAudio {
   normalized: boolean;
 }
 
+/**
+ * The model returned something we will not put on a live broadcast.
+ *
+ * Thrown rather than reported as a duration of 0, so it lands in the worker's
+ * handleFailure() and takes the ordinary retry-then-fail path with a real
+ * message in Message.error.
+ */
+export class UnusableAudio extends Error {}
+
+/** Below this it is not a clip — it is an error page, or nothing at all. */
+const MIN_AUDIO_BYTES = 2048;
+
 export interface StagedAudio {
   tmpPath: string;
   bytes: number;
@@ -71,7 +83,30 @@ export async function stageAudio(raw: Buffer): Promise<StagedAudio> {
     }
   }
   await fs.writeFile(tmpPath, out);
-  const durationSec = (await probeDuration(tmpPath)) ?? 0;
+
+  /**
+   * Both guards below used to be a single `?? 0`, which defeated the entire
+   * point of the header above. A duration of 0 sails through judge() — it is
+   * neither degenerate (0 > 2.5 is false) nor too long — and commits READY, at
+   * which point player.ts reads the falsy duration and shows a flat
+   * FALLBACK_PLAY_MS of silent card on stream, marked played. So a 0-byte body,
+   * a JSON error, or an HTML error page from plomtts became 12 seconds of
+   * confident silence. That is "unmeasurable reads as allow", reintroduced one
+   * line below the comment warning against it.
+   *
+   * The two checks catch different things and both are needed: a truncated or
+   * empty body fails the size floor, while a large non-mp3 (an HTML error page)
+   * passes it and fails to probe.
+   */
+  if (out.length < MIN_AUDIO_BYTES) {
+    await fs.unlink(tmpPath).catch(() => undefined);
+    throw new UnusableAudio(`audio too small to be a clip: ${out.length} bytes`);
+  }
+  const durationSec = await probeDuration(tmpPath);
+  if (durationSec === null) {
+    await fs.unlink(tmpPath).catch(() => undefined);
+    throw new UnusableAudio(`unmeasurable audio (${out.length} bytes) — not a decodable mp3`);
+  }
   return { tmpPath, bytes: out.length, durationSec, normalized };
 }
 
