@@ -149,12 +149,25 @@ export function OverlayPanel({
         <button
           role="switch"
           aria-checked={on}
+          aria-label="Show example message"
           onClick={() => onPreview(!on)}
           className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${on ? "bg-accent" : "bg-line"}`}
         >
+          {/*
+            left-0.5 is load-bearing. The knob is absolute with `top` but no
+            `left`, so its horizontal position fell back to the STATIC position
+            — and a <button> has a UA default of text-align: center, which
+            Tailwind's preflight does not reset. So the knob sat centred (~14px
+            into a 44px track) instead of at 2px, and the "on" transform of
+            1.375rem put it at ~34px, hanging 10px outside the pill.
+
+            Anchored at left-0.5, the travel is exactly
+            track(2.75rem) - knob(1.25rem) - 2*inset(0.125rem) = 1.25rem,
+            which is translate-x-5. Both ends now inset by the same 2px.
+          */}
           <span
-            className={`absolute top-0.5 size-5 rounded-full bg-white transition-transform ${
-              on ? "translate-x-[1.375rem]" : "translate-x-0.5"
+            className={`absolute left-0.5 top-0.5 size-5 rounded-full bg-white transition-transform ${
+              on ? "translate-x-5" : "translate-x-0"
             }`}
           />
         </button>
@@ -246,32 +259,49 @@ function BitsStat({
 
 /* ── Test message ───────────────────────────────────────────── */
 
+/** Sentinel for the Random option. Not a voice id, never sent to the server. */
+const RANDOM_VOICE = "__random__";
+
 export function TestPanel({ voices, onSent }: { voices: Voice[]; onSent: () => void }) {
   const [text, setText] = useState("");
   /**
-   * "" means the channel default, and it is a real labelled choice below.
+   * Defaults to Random, which is a constant — so there is no initialisation
+   * race left to lose.
    *
    * This was `voices[0]?.id ?? ""`, which captured `voices` on TestPanel's
    * first render. App.tsx fetches /api/auth/me and /api/voices in parallel and
    * mounts the dashboard as soon as `me` resolves, so whenever `me` won the
    * race this initialised to "" and stayed there — while the <select> still
-   * displayed the first voice's name, because a value matching no option shows
-   * option 0. The server treats "" as falsy and drops the voice prefix, so you
-   * picked Kratos, pressed Speak, and heard the channel default with nothing
-   * anywhere explaining why.
+   * displayed the first voice's name, because a value matching no option
+   * renders as option 0. The server treats "" as falsy and drops the voice
+   * prefix, so you picked Alan Rickman, pressed Speak, and heard whatever
+   * ingest's fallback landed on, with nothing anywhere explaining it.
+   *
+   * There is deliberately no "channel default" option: ChannelSettings
+   * .defaultVoiceId is null and has no way to be set, so that entry would
+   * resolve to ingest's arbitrary `voices[0]` fallback and mean nothing.
    */
-  const [voiceId, setVoiceId] = useState("");
+  const [voiceId, setVoiceId] = useState(RANDOM_VOICE);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
   async function send() {
     if (!text.trim()) return;
+    // Resolve Random HERE rather than server-side: `voices` is already the
+    // selectable set with hidden voices excluded, and sending a concrete id
+    // means the queue row, the history and the overlay all name the voice that
+    // actually spoke instead of showing a sentinel.
+    const resolved =
+      voiceId === RANDOM_VOICE
+        ? (voices[Math.floor(Math.random() * voices.length)]?.id ?? "")
+        : voiceId;
+    if (!resolved) return; // voices not loaded yet; the button is disabled too
     setBusy(true);
     setMsg(null);
     try {
       const r = await api<{ status: string; reason?: string }>("/api/test-message", {
         method: "POST",
-        body: JSON.stringify({ text, voiceId }),
+        body: JSON.stringify({ text, voiceId: resolved }),
       });
       setMsg(r.status === "rejected" ? `Rejected: ${r.reason}` : `Queued (${r.status})`);
       if (r.status !== "rejected") setText("");
@@ -297,7 +327,7 @@ export function TestPanel({ voices, onSent }: { voices: Voice[]; onSent: () => v
           onChange={(e) => setVoiceId(e.target.value)}
           className="rounded-lg border border-line bg-bg px-3 py-2 text-sm outline-none focus:border-accent/60"
         >
-          <option value="">Channel default</option>
+          <option value={RANDOM_VOICE}>Random voice</option>
           {voices.map((v) => (
             <option key={v.id} value={v.id}>{v.name}</option>
           ))}
@@ -312,7 +342,7 @@ export function TestPanel({ voices, onSent }: { voices: Voice[]; onSent: () => v
         />
         <button
           onClick={send}
-          disabled={busy || !text.trim()}
+          disabled={busy || !text.trim() || voices.length === 0}
           className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white transition hover:brightness-110 disabled:opacity-40"
         >
           {busy ? "…" : "Speak"}
