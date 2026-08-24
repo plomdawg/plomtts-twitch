@@ -80,7 +80,7 @@ export async function buildPreviewItem(channelId: string): Promise<WidgetItem> {
     (await randomSelectableVoice());
   return {
     id: "preview",
-    author: "YourViewer",
+    author: "plomdawg",
     isAnonymous: false,
     text: "This is what a message looks like on your stream.",
     voiceId: voice?.id ?? null,
