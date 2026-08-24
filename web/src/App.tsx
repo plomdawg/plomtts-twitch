@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type Me, type Voice, type Status, type QueueItem } from "./api";
+import { api, type Me, type Voice, type Status, type QueueItem, type WidgetPresence } from "./api";
 import { WidgetPanel, TestPanel, QueuePanel } from "./panels";
 
 const CHEER_EXAMPLE = "cheer100 Kratos: hello chat";
@@ -222,11 +222,17 @@ function Dashboard({
   const ch = me.channel!;
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [widgetConfigured, setWidgetConfigured] = useState(false);
+  const [widget, setWidget] = useState<WidgetPresence | null>(null);
+  // A silently-swallowed fetch error is why an empty queue looked "normal"
+  // while /api/queue was 500ing on every poll. Never hide a failing poll again.
+  const [queueError, setQueueError] = useState<string | null>(null);
 
   const refresh = () => {
-    api<{ items: QueueItem[] }>("/api/queue").then((r) => setQueue(r.items)).catch(() => {});
-    api<{ channel: { widgetConfigured: boolean } }>("/api/channel")
-      .then((r) => setWidgetConfigured(r.channel.widgetConfigured))
+    api<{ items: QueueItem[] }>("/api/queue")
+      .then((r) => { setQueue(r.items); setQueueError(null); })
+      .catch((e) => setQueueError(e?.message ?? "request failed"));
+    api<{ channel: { widgetConfigured: boolean }; widget: WidgetPresence }>("/api/channel")
+      .then((r) => { setWidgetConfigured(r.channel.widgetConfigured); setWidget(r.widget); })
       .catch(() => {});
   };
 
@@ -257,8 +263,13 @@ function Dashboard({
         </span>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Stat label="In queue" value={String(queue.length)} hint="waiting or playing" />
+        <Stat
+          label="OBS widget"
+          value={widget?.connected ? (widget.count > 1 ? `${widget.count}` : "on") : "off"}
+          hint={widget?.connected ? "connected and listening" : "not connected"}
+        />
         <Stat
           label="Voices"
           value={String(status?.voices.selectable ?? voices.length)}
@@ -271,6 +282,33 @@ function Dashboard({
         />
       </div>
 
+      {widget && !widget.connected && (
+        <div
+          className={`rounded-2xl border p-4 ${
+            widget.starving
+              ? "border-danger/40 bg-danger/10"
+              : "border-warn/30 bg-warn/10"
+          }`}
+        >
+          <div className="flex items-start gap-3">
+            <span className="mt-0.5 size-2 shrink-0 rounded-full bg-current opacity-70" />
+            <div className="text-sm leading-relaxed">
+              <strong className="font-semibold">No OBS widget connected.</strong>{" "}
+              {widget.starving ? (
+                <>
+                  {widget.readyWaiting} message
+                  {widget.readyWaiting === 1 ? " is" : "s are"} generated and waiting, but nothing
+                  is connected to play {widget.readyWaiting === 1 ? "it" : "them"}. Add the browser
+                  source below to OBS.
+                </>
+              ) : (
+                <>Nothing will be audible until you add the browser source below to OBS.</>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="grid gap-4 lg:grid-cols-2">
         <WidgetPanel configured={widgetConfigured} />
         <TestPanel voices={voices} onSent={refresh} />
@@ -278,7 +316,13 @@ function Dashboard({
 
       <section className="space-y-3">
         <SectionTitle title="Queue" hint={queue.length ? `${queue.length} items` : undefined} />
-        <QueuePanel items={queue} />
+        {queueError ? (
+          <div className="rounded-2xl border border-danger/40 bg-danger/10 p-4 text-sm">
+            Couldn’t load the queue: <span className="font-mono text-xs">{queueError}</span>
+          </div>
+        ) : (
+          <QueuePanel items={queue} />
+        )}
       </section>
 
       <section className="space-y-3">

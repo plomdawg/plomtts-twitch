@@ -66,3 +66,11 @@ export interface QueueItem {
   durationSec: number | null;
   createdAt: string;
 }
+
+export interface WidgetPresence {
+  connected: boolean;
+  count: number;
+  lastSeenMsAgo: number | null;
+  starving: boolean;
+  readyWaiting: number;
+}

@@ -21,6 +21,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
  */
 const PUBLIC_DIR = path.resolve(here, "..", "public");
 
+const bigIntSafe = (_key: string, value: unknown): unknown =>
+  typeof value === "bigint" ? value.toString() : value;
+
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
     // Fastify 5: pre-built instance → loggerInstance, not logger. Cast keeps the
@@ -38,6 +41,11 @@ export async function buildApp(): Promise<FastifyInstance> {
     // type, so migrating means supplying all 10 fields. Revisit at v6.)
     disableRequestLogging: true,
   });
+
+  // Prisma returns BigInt for autoincrement columns and JSON.stringify throws
+  // on it — that silently 500'd /api/queue on every call. Routes should select
+  // explicitly, but this makes the whole class of bug impossible.
+  app.setSerializerCompiler(() => (data) => JSON.stringify(data, bigIntSafe));
 
   await app.register(metricsHttpPlugin);
   await app.register(sessionPlugin);

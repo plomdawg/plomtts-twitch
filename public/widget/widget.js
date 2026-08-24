@@ -89,7 +89,12 @@
   // in a closure variable so a 401 can be re-exchanged, and we wipe it from the
   // visible URL immediately — a streamer will eventually open this source's
   // Interact window on stream.
-  const token = (location.hash || "").replace(/^#/, "").trim();
+  // Take only the leading wgt_ token from the fragment. A streamer pasting
+  // "…/widget/#wgt_ABC&debug=1" (query after the fragment, an easy mistake)
+  // would otherwise send "wgt_ABC&debug=1" and get an opaque 401.
+  const rawHash = (location.hash || "").replace(/^#/, "").trim();
+  const tokenMatch = rawHash.match(/wgt_[A-Za-z0-9_-]+/);
+  const token = tokenMatch ? tokenMatch[0] : rawHash.split(/[&?#]/)[0].trim();
   try {
     history.replaceState(null, "", location.pathname);
   } catch (_) {

@@ -15,6 +15,49 @@ const WSID_COOKIE = "ttv_wsid";
 const WSID_PATH = "/api/widget";
 const SESSION_TTL_MS = 12 * 3_600_000;
 
+/**
+ * Live widget presence, per channel.
+ *
+ * This is the single most important operational fact for a streamer: a message
+ * can be perfectly generated and still never make a sound, because nothing is
+ * connected to play it. Without surfacing this, "nothing happened" is
+ * indistinguishable from "it's broken".
+ *
+ * Keyed by clientId so two OBS sources are counted separately, and stamped so a
+ * suspended tab holding a dead socket open still ages out.
+ */
+const presence = new Map<string, Map<string, number>>();
+
+function touchPresence(channelId: string, clientId: string): void {
+  let m = presence.get(channelId);
+  if (!m) presence.set(channelId, (m = new Map()));
+  m.set(clientId, Date.now());
+}
+
+function dropPresence(channelId: string, clientId: string): void {
+  presence.get(channelId)?.delete(clientId);
+}
+
+export function widgetPresence(channelId: string, staleMs: number): {
+  connected: boolean;
+  count: number;
+  lastSeenMsAgo: number | null;
+} {
+  const m = presence.get(channelId);
+  if (!m || m.size === 0) return { connected: false, count: 0, lastSeenMsAgo: null };
+  const now = Date.now();
+  let live = 0;
+  let newest = 0;
+  for (const [cid, ts] of m) {
+    if (now - ts > staleMs) m.delete(cid);
+    else {
+      live++;
+      newest = Math.max(newest, ts);
+    }
+  }
+  return { connected: live > 0, count: live, lastSeenMsAgo: newest ? now - newest : null };
+}
+
 /** widget session id -> channel. In-memory: a restart just re-exchanges. */
 const sessions = new Map<string, { channelId: string; clientId: string; role: "player" | "observer"; expires: number }>();
 
@@ -140,6 +183,8 @@ export default async function widgetRoutes(app: FastifyInstance): Promise<void> 
     };
     send("hello", { channelId });
 
+    const { clientId } = widgetOf(req);
+    touchPresence(channelId, clientId);
     const off = bus.subscribe(channelId, (e: BusEvent) => send(e.type, e));
     // A NAMED ping, not a `: comment` line — comments fire no JS event, so a
     // client stall watchdog would never be reset by them.
@@ -148,6 +193,7 @@ export default async function widgetRoutes(app: FastifyInstance): Promise<void> 
     req.raw.on("close", () => {
       clearInterval(hb);
       off();
+      dropPresence(channelId, clientId);
       recordEvent({ type: "widget.disconnected", channelId });
     });
     return reply;
@@ -240,6 +286,7 @@ export default async function widgetRoutes(app: FastifyInstance): Promise<void> 
       const expires = new Date(Date.now() + env.LEASE_TTL_MS);
 
       widgetLastHeartbeat.set({ channel: channelLabel("") }, Date.now() / 1000);
+      touchPresence(channelId, clientId);
       await prisma.channelPlayer.updateMany({
         where: { channelId, owner: clientId },
         data: { expiresAt: expires },

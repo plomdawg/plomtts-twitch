@@ -8,7 +8,7 @@ import { env } from "../env.js";
 import { recordEvent } from "../analytics/events.js";
 import { VOICE_RISK } from "../tts/voiceRisk.js";
 import { getAvatar } from "../tts/avatars.js";
-import { mintWidgetToken } from "./widget.js";
+import { mintWidgetToken, widgetPresence } from "./widget.js";
 import { ingest } from "../domain/ingest.js";
 import { bus } from "../realtime/bus.js";
 
@@ -73,6 +73,9 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
       _count: { _all: true },
     });
 
+    const presence = widgetPresence(channel.id, env.WIDGET_STALE_MS);
+    const readyWaiting = counts.find((c) => c.status === "READY")?._count._all ?? 0;
+
     return {
       channel: {
         id: channel.id,
@@ -82,6 +85,13 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
         isLive: channel.isLive,
         lastEventAt: channel.lastEventAt,
         widgetConfigured: Boolean(channel.widgetTokenHash),
+      },
+      widget: {
+        ...presence,
+        // The actionable case: audio is generated and waiting, but nothing is
+        // connected to play it. This is why "I sent a test and heard nothing".
+        starving: !presence.connected && readyWaiting > 0,
+        readyWaiting,
       },
       settings: channel.settings,
       queue: Object.fromEntries(counts.map((c) => [c.status, c._count._all])),
@@ -101,6 +111,15 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
       },
       orderBy: { seq: "asc" },
       take: 50,
+      // Explicit select, NOT the whole row: Message.seq is a BigInt and
+      // JSON.stringify throws on it, which made this endpoint 500 on every
+      // call. Returning only what the UI renders also keeps viewer PII from
+      // leaking into a response by accident when a column is added later.
+      select: {
+        id: true, status: true, text: true, voiceId: true, bits: true,
+        requesterDisplayName: true, isAnonymous: true, rejectionReason: true,
+        truncated: true, durationSec: true, createdAt: true, playAttempts: true,
+      },
     });
     return { items };
   });
