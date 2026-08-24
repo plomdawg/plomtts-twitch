@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import type { FastifyInstance } from "fastify";
 import { prisma } from "../db.js";
 import type { Prisma } from "../generated/prisma/index.js";
@@ -9,7 +10,7 @@ import { env } from "../env.js";
 import { recordEvent } from "../analytics/events.js";
 import { getAvatar } from "../tts/avatars.js";
 import { widgetPresence, widgetViewport, buildPreviewItem, previewState, overlaySettings } from "./widget.js";
-import { newMediaKey } from "../tts/store.js";
+import { absPath, canReuseAudio, newMediaKey } from "../tts/store.js";
 import { skipCurrent } from "../tts/player.js";
 import { ingest } from "../domain/ingest.js";
 import { bus } from "../realtime/bus.js";
@@ -25,6 +26,20 @@ async function backendStatus(): Promise<{ ready: boolean; checkedAt: number }> {
   const ready = await probeBackend(2_000);
   backendCache = { ready, at: Date.now() };
   return { ready, checkedAt: backendCache.at };
+}
+
+/**
+ * Replace the internal asset id with a boolean the UI can render.
+ *
+ * The dashboard only needs to know whether Replay will reuse this row's clip or
+ * have to regenerate; the asset id itself is an implementation detail and the
+ * widget audio route is keyed on mediaKey anyway.
+ */
+function withHasAudio<T extends { audioId: string | null }>(
+  m: T,
+): Omit<T, "audioId"> & { hasAudio: boolean } {
+  const { audioId, ...rest } = m;
+  return { ...rest, hasAudio: audioId !== null };
 }
 
 export default async function dashboardRoutes(app: FastifyInstance): Promise<void> {
@@ -147,9 +162,13 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
         requesterDisplayName: true, isAnonymous: true, rejectionReason: true,
         truncated: true, durationSec: true, createdAt: true,
         finishedAt: true, priority: true,
+        // Not returned as-is — mapped to the hasAudio boolean below. The
+        // dashboard needs to know whether Replay will reuse this row's clip or
+        // regenerate, so it can label the button accordingly.
+        audioId: true,
       },
     });
-    return { items };
+    return { items: items.map(withHasAudio) };
   });
 
   // ── status strip ──
@@ -390,9 +409,10 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
           requesterDisplayName: true, isAnonymous: true, rejectionReason: true,
           truncated: true, durationSec: true, createdAt: true,
           finishedAt: true, priority: true,
+          audioId: true,
         },
       });
-      return { items };
+      return { items: items.map(withHasAudio) };
     },
   );
 
@@ -498,8 +518,17 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
   /**
    * Replay: put a finished message back at the FRONT of the queue.
    *
-   * Audio is content-addressed, so if the asset still exists this is instant
-   * and costs no GPU. If it was evicted we requeue as PENDING and regenerate.
+   * If this message's own clip is still on disk, replay reuses it: straight to
+   * READY, instant, no GPU, and the stream hears exactly what it heard before.
+   * That is per-message reuse, NOT the content-addressed cache that was removed
+   * — an asset is bound to the one message that generated it, so a degenerate
+   * take can never be resurrected for a different phrase, and two viewers
+   * cheering identical text still get two distinct takes.
+   *
+   * If there is no clip — skipped before generation, FAILED, EXPIRED, or the
+   * asset was evicted — we requeue as PENDING and regenerate. The dashboard
+   * labels that case "Re-queue" rather than "Replay" off the `hasAudio` flag on
+   * the queue/history rows, so the button says what it will actually do.
    */
   app.post<{ Params: { id: string } }>(
     "/api/messages/:id/replay",
@@ -513,15 +542,26 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
 
       const msg = await prisma.message.findFirst({
         where: { id: req.params.id, channelId: channel.id },
+        include: { audio: true },
       });
       if (!msg) return reply.code(404).send({ error: "not_found" });
       if (msg.redactedAt) return reply.code(410).send({ error: "redacted" });
+
+      const reusable = canReuseAudio(msg, fs.existsSync);
 
       const top = await prisma.message.aggregate({
         where: { channelId: channel.id, status: { in: ["PENDING", "HELD", "GENERATING", "READY", "PLAYING"] } },
         _max: { priority: true },
       });
       const priority = (top._max.priority ?? 0) + 1;
+
+      const common = {
+        priority,
+        expiresAt: new Date(Date.now() + 10 * 60_000),
+        playStartedAt: null,
+        finishedAt: null,
+        error: null,
+      };
 
       /**
        * Guarded, and restricted to rows that are actually FINISHED.
@@ -541,28 +581,73 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
        */
       const bumped = await prisma.message.updateMany({
         where: { id: msg.id, status: { in: ["PLAYED", "SKIPPED", "FAILED", "EXPIRED"] } },
-        data: {
-          // Always regenerate. Audio is no longer content-addressed or reused,
-          // so a replay is a genuinely new take rather than the same clip —
-          // and a replay can never resurrect a degenerate generation.
-          status: "PENDING",
-          audioId: null,
-          mediaKey: null,
-          durationSec: null,
-          attempts: 0,
-          priority,
-          expiresAt: new Date(Date.now() + 10 * 60_000),
-          finishedAt: null,
-          error: null,
-        },
+        data: reusable
+          ? {
+              // Keep audioId / mediaKey / durationSec: this row already points
+              // at its own finished clip, so READY is the whole job. The player
+              // picks it up on the next 500ms tick and `playable` is already
+              // true. Reusing the mediaKey is deliberate — the widget audio
+              // route serves `immutable, max-age=3600`, so an OBS source that
+              // heard this within the hour replays it from its own HTTP cache.
+              ...common,
+              status: "READY",
+              readyAt: new Date(),
+            }
+          : {
+              ...common,
+              status: "PENDING",
+              audioId: null,
+              mediaKey: null,
+              durationSec: null,
+              readyAt: null,
+              attempts: 0,
+              // A FAILED row can be carrying a retry-backoff stamp minutes into
+              // the future, and claimNext() honours it — without this the
+              // requeue silently sits there instead of jumping the queue.
+              notBefore: null,
+            },
       });
       if (bumped.count === 0) {
         return reply.code(409).send({ error: "not_replayable", status: msg.status });
       }
+
+      let regenerating = !reusable;
+      if (reusable) {
+        // Now that the asset is genuinely being reused, LRU means something:
+        // a clip the streamer replays often should outlive one it never does.
+        await prisma.audioAsset
+          .update({
+            where: { id: msg.audioId! },
+            data: { lastUsedAt: new Date(), useCount: { increment: 1 } },
+          })
+          .catch(() => undefined);
+
+        // Eviction skips READY/PLAYING/GENERATING, so the row is safe from here
+        // on — but housekeep() could have unlinked the file between the check
+        // above and the update. Cheaper to look twice than to hand a live OBS
+        // source a 404.
+        if (!fs.existsSync(absPath(msg.audio!.path))) {
+          await prisma.message.updateMany({
+            where: { id: msg.id, status: "READY" },
+            data: {
+              status: "PENDING", audioId: null, mediaKey: null, durationSec: null,
+              readyAt: null, attempts: 0, notBefore: null,
+            },
+          });
+          regenerating = true;
+        }
+      }
+
       bus.broadcast(channel.id, { type: "wake", reason: "bumped" });
       bus.broadcast(channel.id, { type: "queue-changed" });
-      recordEvent({ type: "dashboard.action", channelId: channel.id, props: { action: "replay" } });
-      return { replayed: true, regenerating: true, priority };
+      recordEvent({
+        type: "dashboard.action",
+        channelId: channel.id,
+        // `outcome`, not a new `cached` key: EventProps is a closed vocabulary
+        // on purpose and this fits the existing bounded-enum slot.
+        props: { action: "replay", outcome: regenerating ? "regenerated" : "cached" },
+      });
+      return { replayed: true, regenerating, priority };
     },
   );
 

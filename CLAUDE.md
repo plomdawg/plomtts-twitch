@@ -56,8 +56,15 @@ backstop — anything beyond `chars/7 + 1.5s` is discarded and retried. Measure 
 **file**, never a pipe: `ffprobe -f mp3 pipe:0` cannot determine MP3 duration from a non-seekable
 stream and silently returns nothing.
 
-**4. No audio caching, deliberately.** Every delivery is a fresh take. Content-addressed caching
-meant one degenerate generation was served forever for that phrase, including on replay.
+**4. No CONTENT-addressed caching, deliberately — but audio is reused per message.** Keying assets
+on voice + text meant one degenerate generation was served forever for that phrase; two viewers
+cheering the same words must get two distinct takes, so `newAssetId()` salts with random bytes and
+`commitStaged()` only ever `create`s. What an asset *does* do is stay bound to the one message that
+produced it: dashboard **Replay** plays that exact clip again — instant, no GPU — via
+`canReuseAudio()` in `tts/store.ts`. A bad take can therefore only ever come back on the row the
+streamer clicked. When there is no clip (skipped before generation, FAILED, EXPIRED, or the asset
+was evicted) replay falls back to regenerating, and the button says **Re-queue** instead, off the
+`hasAudio` flag on queue/history rows.
 
 **5. Timestamps are `@db.Timestamptz(3)` everywhere.** Prisma's default maps to `timestamp without
 time zone` and writes UTC, while raw SQL `now()` is local (TZ is America/Los_Angeles). Mixing them

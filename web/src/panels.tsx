@@ -414,6 +414,14 @@ function Row({
 }) {
   const live = ["PENDING", "HELD", "GENERATING", "READY", "PLAYING"].includes(m.status);
   const busy = busyId === m.id;
+  /**
+   * Same allowlist the replay route enforces. Without it the queue panel shows
+   * a Replay button on live rows and history shows one on REJECTED rows, both
+   * of which 409 on every click.
+   */
+  const replayable = ["PLAYED", "SKIPPED", "FAILED", "EXPIRED"].includes(m.status);
+  /** No clip on disk — skipped before generation, failed, or evicted. */
+  const cached = m.hasAudio === true;
   return (
     <li className="flex items-start gap-3 rounded-xl border border-line bg-card p-3">
       <span className={`mt-0.5 shrink-0 rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide ${STATUS_TONE[m.status] ?? "border-line text-muted"}`}>
@@ -433,14 +441,18 @@ function Row({
         <p className="mt-0.5 break-words text-sm">{m.text || <span className="italic text-muted">(redacted)</span>}</p>
       </div>
       <div className="flex shrink-0 gap-1">
-        {onReplay && m.text && (
+        {onReplay && replayable && m.text && (
           <button
             onClick={() => onReplay(m.id)}
             disabled={busy}
-            title="Replay — jumps to the front of the queue"
+            title={
+              cached
+                ? "Replay the take that already aired — jumps to the front of the queue, no new generation"
+                : "Re-queue — nothing was generated for this one, so it makes a fresh take"
+            }
             className="rounded-lg border border-line px-2 py-1 text-[11px] text-muted transition hover:border-accent/50 hover:text-ink disabled:opacity-40"
           >
-            {busy ? "…" : "Replay"}
+            {busy ? "…" : cached ? "Replay" : "Re-queue"}
           </button>
         )}
         {live && onSkip && (

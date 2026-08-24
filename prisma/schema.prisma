@@ -309,7 +309,10 @@ model Message {
 }
 
 model AudioAsset {
-  /// sha256(voiceId ␟ normalizedText ␟ TTS_PARAM_VERSION)
+  /// sha256(messageId ␟ 8 random bytes ␟ TTS_PARAM_VERSION) — per GENERATION,
+  /// not per content. An asset belongs to the one message that produced it;
+  /// dashboard Replay reuses that clip, but identical text from two viewers
+  /// always makes two assets. See tts/store.ts newAssetId().
   id          String   @id
   voiceId     String
   path        String // "ab/cd/<hash>.mp3" under AUDIO_DIR

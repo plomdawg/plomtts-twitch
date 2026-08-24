@@ -10,13 +10,20 @@ import { audioEvicted } from "../metrics/registry.js";
 /**
  * Per-generation asset id. Deliberately NOT a content hash.
  *
- * Caching by content was removed on purpose: TTS is stochastic, so every
- * delivery should be a fresh take. It also means one degenerate generation can
- * never be cached and replayed forever for a given phrase — which is exactly
- * how a run-on clip became permanently attached to the word "test".
+ * Content addressing was removed on purpose: keying on voice + text meant one
+ * degenerate generation was served forever for that phrase — which is exactly
+ * how a run-on clip became permanently attached to the word "test". TTS is
+ * stochastic, so two viewers cheering the same words get two distinct takes.
  *
- * Cost: a repeated copypasta now costs GPU every time. The duty-cycle controls
- * in gate.ts are what keep that from starving Home Assistant's voice assistant.
+ * Note this is NOT the same thing as never reusing audio. An asset stays bound
+ * to the ONE message that produced it, and dashboard Replay plays that clip
+ * again (see canReuseAudio below and the replay route). A bad take can only
+ * ever come back on the message it belongs to, which is what the streamer
+ * asked for by clicking Replay on that row.
+ *
+ * Cost: a repeated copypasta still costs GPU every time. The duty-cycle
+ * controls in gate.ts are what keep that from starving Home Assistant's voice
+ * assistant.
  */
 export function newAssetId(messageId: string): string {
   return createHash("sha256")
@@ -32,6 +39,27 @@ function relPath(hash: string): string {
   return path.join(hash.slice(0, 2), hash.slice(2, 4), `${hash}.mp3`);
 }
 export const absPath = (rel: string): string => path.join(env.AUDIO_DIR, rel);
+
+/**
+ * Can a replay reuse the clip this message already produced?
+ *
+ * Per-message reuse, never a content-addressed lookup: the caller passes the
+ * message's OWN asset relation, so nothing here can attach one generation to a
+ * different phrase.
+ *
+ * All three fields are required, not just audioId. `audio` is null once the
+ * AudioAsset row is evicted (`onDelete: SetNull`), and `durationSec` is what
+ * player.ts budgets playback with — a row missing it would fall back to a flat
+ * 12s of card, so treat it as a miss and regenerate. `fileExists` is injected
+ * so this stays a pure predicate; store.ts holds only the promise-based fs.
+ */
+export function canReuseAudio(
+  m: { audioId: string | null; durationSec: number | null; audio: { path: string } | null },
+  fileExists: (abs: string) => boolean,
+): boolean {
+  if (!m.audioId || !m.audio || !m.durationSec) return false;
+  return fileExists(absPath(m.audio.path));
+}
 
 export interface StoredAudio {
   hash: string;

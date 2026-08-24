@@ -370,7 +370,10 @@ export default async function widgetRoutes(app: FastifyInstance): Promise<void> 
     return reply
       .header("content-type", "audio/mpeg")
       .header("accept-ranges", "bytes")
-      // Content-addressed and single-use — safe to cache hard.
+      // The key is single-use and never reassigned to different bytes, so it
+      // is safe to cache hard — and a dashboard Replay reuses the same key on
+      // purpose, so an OBS source that heard this within the hour plays it
+      // straight from its own cache with no server read at all.
       .header("cache-control", "private, max-age=3600, immutable")
       .send(fs.createReadStream(file));
   });

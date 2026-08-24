@@ -77,6 +77,8 @@ export interface QueueItem {
   finishedAt?: string | null;
   playAttempts?: number;
   priority?: number;
+  /** True when this row's own clip is still on disk, so Replay reuses it. */
+  hasAudio?: boolean;
 }
 
 export interface Viewport {
