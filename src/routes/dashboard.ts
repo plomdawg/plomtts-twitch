@@ -8,6 +8,9 @@ import { env } from "../env.js";
 import { recordEvent } from "../analytics/events.js";
 import { VOICE_RISK } from "../tts/voiceRisk.js";
 import { getAvatar } from "../tts/avatars.js";
+import { mintWidgetToken } from "./widget.js";
+import { ingest } from "../domain/ingest.js";
+import { bus } from "../realtime/bus.js";
 
 /** Cached so the dashboard polling this never probes the GPU on every request. */
 let backendCache = { ready: false, at: 0 };
@@ -116,6 +119,70 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
       version: env.APP_VERSION,
     };
   });
+
+  /**
+   * Rotate the widget token and return the OBS URL.
+   *
+   * The raw token is shown EXACTLY ONCE — only its sha256 is stored. The
+   * previous token keeps working for a grace window so clicking rotate
+   * mid-broadcast never dead-airs a live stream.
+   */
+  app.post("/api/widget/rotate", { preHandler: [requireSession, requireCsrf] }, async (req, reply) => {
+    const channel = await prisma.channel.findUnique({
+      where: { twitchUserId: req.session!.twitchUserId },
+      select: { id: true, widgetTokenHash: true },
+    });
+    if (!channel) return reply.code(404).send({ error: "no_channel" });
+
+    const { raw, hash, prefix } = mintWidgetToken();
+    await prisma.channel.update({
+      where: { id: channel.id },
+      data: {
+        widgetTokenHash: hash,
+        widgetTokenPrefix: prefix,
+        widgetTokenIssuedAt: new Date(),
+        widgetPrevTokenHash: channel.widgetTokenHash,
+        widgetPrevExpiresAt: channel.widgetTokenHash ? new Date(Date.now() + 10 * 60_000) : null,
+      },
+    });
+    bus.broadcast(channel.id, { type: "revoked", graceUntil: Date.now() + 10 * 60_000 });
+    return {
+      // The token lives in the URL FRAGMENT: a fragment is never sent to the
+      // server, so it cannot land in an access log or a Referer header.
+      url: `${env.PUBLIC_URL}/widget/#${raw}`,
+      prefix,
+      graceMinutes: channel.widgetTokenHash ? 10 : 0,
+    };
+  });
+
+  /** Dashboard "Test" button — bypasses the bits minimum, still normalized. */
+  app.post<{ Body: { text?: string; voiceId?: string } }>(
+    "/api/test-message",
+    { preHandler: [requireSession, requireCsrf] },
+    async (req, reply) => {
+      const channel = await prisma.channel.findUnique({
+        where: { twitchUserId: req.session!.twitchUserId },
+        select: { id: true, login: true },
+      });
+      if (!channel) return reply.code(404).send({ error: "no_channel" });
+      const text = String(req.body?.text ?? "").trim();
+      if (!text) return reply.code(400).send({ error: "empty" });
+      const voiceId = req.body?.voiceId;
+      const prefixed = voiceId ? `${voiceId}: ${text}` : text;
+      return ingest(channel.id, channel.login, {
+        source: "DASHBOARD_TEST",
+        eventId: null,
+        requesterUserId: req.session!.twitchUserId,
+        requesterLogin: req.session!.login,
+        requesterDisplayName: req.session!.displayName,
+        isAnonymous: false,
+        isModerator: true,
+        isBroadcaster: true,
+        bits: 0,
+        rawText: prefixed,
+      });
+    },
+  );
 
   /** Admin-only: the full risk breakdown, so the policy is auditable. */
   app.get("/api/voices/policy", { preHandler: requireSession }, async (req, reply) => {

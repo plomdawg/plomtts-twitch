@@ -34,13 +34,29 @@ class PlomttsGate {
   }
 
   /**
-   * Coalesce identical work. Two viewers cheering the same copypasta in the
-   * same second cost one GPU pass, not two.
+   * Coalesce identical work AND serialize it. Two viewers cheering the same
+   * copypasta in the same second cost one GPU pass, not two.
+   *
+   * This is a TOP-LEVEL gate entry: the callback must NOT call run()/dedupe()
+   * again. run() chains onto `tail`, so a nested call would await the very
+   * promise it is running inside — a self-deadlock that presents as a message
+   * stuck in GENERATING forever with no error and no log line.
    */
   dedupe<T>(key: string, fn: () => Promise<T>): Promise<T> {
     const hit = this.inflight.get(key) as Promise<T> | undefined;
     if (hit) return hit;
-    const p = this.run(fn).finally(() => this.inflight.delete(key));
+
+    const queuedAt = Date.now();
+    const p = this.run(async () => {
+      ttsContention.observe((Date.now() - queuedAt) / 1000);
+      ttsInFlight.inc();
+      try {
+        return await fn();
+      } finally {
+        ttsInFlight.dec();
+      }
+    }).finally(() => this.inflight.delete(key));
+
     this.inflight.set(key, p);
     return p;
   }
@@ -55,20 +71,6 @@ class PlomttsGate {
     if (this.currentGapMs !== before) {
       logger.debug({ latencyMs, gapMs: this.currentGapMs }, "plomtts politeness gap adjusted");
     }
-  }
-
-  /** Wrap a call with contention timing + the in-flight gauge. */
-  async timed<T>(fn: () => Promise<T>): Promise<T> {
-    const queuedAt = Date.now();
-    return this.run(async () => {
-      ttsContention.observe((Date.now() - queuedAt) / 1000);
-      ttsInFlight.inc();
-      try {
-        return await fn();
-      } finally {
-        ttsInFlight.dec();
-      }
-    });
   }
 }
 

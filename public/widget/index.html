@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="dark" />
+    <title>plomtts · widget</title>
+    <link rel="stylesheet" href="/widget/widget.css" />
+  </head>
+  <!-- data-anchor is driven by settings; "bl" is the default lower-third slot. -->
+  <body data-anchor="bl">
+    <!-- IMPORTANT: no whitespace inside #stage — `#stage:empty` must match when
+         idle, and a single newline would count as a text node and keep the flex
+         container (and its 1px seam) painted over the game feed. -->
+    <main id="stage"></main>
+
+    <!-- Only ever shown in a real browser tab. Never inside OBS. -->
+    <div id="unlock" hidden>
+      <button id="unlock-btn" type="button">
+        <span class="unlock-icon" aria-hidden="true"></span>
+        <span class="unlock-copy">
+          <strong>Enable audio</strong>
+          <small>Browsers block autoplay. OBS does not — this button never appears there.</small>
+        </span>
+      </button>
+    </div>
+
+    <!-- ?debug=1 only. -->
+    <pre id="hud" hidden></pre>
+
+    <!-- Two long-lived decks, created once and reused forever.
+         createMediaElementSource() may be called at most ONCE per element for
+         the lifetime of the page, so these are never recreated per item. -->
+    <audio id="deckA" preload="auto" crossorigin="anonymous" playsinline></audio>
+    <audio id="deckB" preload="auto" crossorigin="anonymous" playsinline></audio>
+
+    <script src="/widget/widget.js" defer></script>
+  </body>
+</html>

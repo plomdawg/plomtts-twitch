@@ -17,6 +17,16 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+// EVERY DateTime is @db.Timestamptz(3), deliberately.
+//
+// Prisma's default maps DateTime to `timestamp without time zone` and writes
+// UTC into it, while raw SQL in this codebase uses now() — which is LOCAL
+// (TZ=America/Los_Angeles), seven hours behind. Mixing the two silently broke
+// two things: the ChannelPlayer lease always looked expired, so the playback
+// floor mutex stopped excluding a second OBS source (double audio on stream),
+// and the worker's notBefore backoff was bypassed by seven hours.
+// timestamptz stores an absolute instant, so now() and Prisma's UTC agree.
+
 // ─────────────────────────── Channel ───────────────────────────
 
 /// Four distinct "off" reasons, each needing different UI and a different
@@ -45,17 +55,17 @@ model Channel {
   /// never stored. tokenPrefix is the 6-char display/audit handle.
   widgetTokenHash   String?   @unique
   widgetTokenPrefix String?
-  widgetTokenIssuedAt DateTime?
+  widgetTokenIssuedAt DateTime? @db.Timestamptz(3)
   /// Grace window after a rotation — never dead-air a live stream on rotate.
   widgetPrevTokenHash String?
-  widgetPrevExpiresAt DateTime?
-  widgetLastSeenAt  DateTime?
+  widgetPrevExpiresAt DateTime? @db.Timestamptz(3)
+  widgetLastSeenAt  DateTime? @db.Timestamptz(3)
   widgetLastSeenIp  String?
 
-  lastEventAt DateTime?
+  lastEventAt DateTime? @db.Timestamptz(3)
   isLive      Boolean   @default(false)
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @db.Timestamptz(3)
 
   settings      ChannelSettings?
   tokens        TwitchToken[]
@@ -131,7 +141,7 @@ model ChannelSettings {
   /// Validated by zod at the API boundary, not by a migration per knob.
   overlay Json @default("{}")
 
-  updatedAt DateTime @updatedAt
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
 }
 
 enum TokenPurpose {
@@ -151,10 +161,10 @@ model TwitchToken {
   accessTokenEnc  String
   refreshTokenEnc String
   scopes          String[]
-  expiresAt       DateTime
-  lastRefreshedAt DateTime @default(now())
+  expiresAt       DateTime @db.Timestamptz(3)
+  lastRefreshedAt DateTime @default(now()) @db.Timestamptz(3)
   refreshFailures Int      @default(0)
-  createdAt       DateTime @default(now())
+  createdAt       DateTime @default(now()) @db.Timestamptz(3)
 
   @@unique([channelId, purpose])
   @@index([expiresAt])
@@ -190,7 +200,7 @@ model Voice {
   audioFormat   String?
   available     Boolean   @default(true)
   gain          Float     @default(1.0)
-  lastSeenAt    DateTime  @default(now())
+  lastSeenAt    DateTime  @default(now()) @db.Timestamptz(3)
 
   @@index([available, riskTag])
 }
@@ -248,18 +258,24 @@ model Message {
 
   status          MessageStatus @default(PENDING)
   rejectionReason String?
+  /// GENERATION attempts.
   attempts        Int           @default(0)
-  notBefore       DateTime?
+  /// PLAYBACK attempts, counted separately. A generation can succeed and the
+  /// resulting file still be unplayable (corrupt mp3, a codec the browser
+  /// lacks). Without its own counter the widget re-claims such an item in a
+  /// tight loop forever — observed at 22 claims in 9 seconds.
+  playAttempts    Int           @default(0)
+  notBefore       DateTime? @db.Timestamptz(3)
   error           String?
 
   // generation lease
   lockedBy String?
-  lockedAt DateTime?
+  lockedAt DateTime? @db.Timestamptz(3)
 
   // playback lease (widget)
   leaseOwner     String?
   leaseSeq       Int       @default(0)
-  leaseExpiresAt DateTime?
+  leaseExpiresAt DateTime? @db.Timestamptz(3)
   playedMs       Int       @default(0)
 
   audioId String?
@@ -270,13 +286,13 @@ model Message {
   mediaKey String? @unique
 
   /// Nulled by the retention job at 30d; the row survives for aggregates.
-  redactedAt          DateTime?
-  createdAt           DateTime  @default(now())
-  generationStartedAt DateTime?
-  readyAt             DateTime?
-  playStartedAt       DateTime?
-  finishedAt          DateTime?
-  expiresAt           DateTime
+  redactedAt          DateTime? @db.Timestamptz(3)
+  createdAt           DateTime  @default(now()) @db.Timestamptz(3)
+  generationStartedAt DateTime? @db.Timestamptz(3)
+  readyAt             DateTime? @db.Timestamptz(3)
+  playStartedAt       DateTime? @db.Timestamptz(3)
+  finishedAt          DateTime? @db.Timestamptz(3)
+  expiresAt           DateTime @db.Timestamptz(3)
 
   @@unique([channelId, eventId])
   @@index([channelId, status, seq]) // the queue read
@@ -293,8 +309,8 @@ model ChannelPlayer {
   channelId  String   @id
   channel    Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
   owner      String // widget clientId
-  acquiredAt DateTime @default(now())
-  expiresAt  DateTime
+  acquiredAt DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt  DateTime @db.Timestamptz(3)
 
   @@index([expiresAt])
 }
@@ -307,8 +323,8 @@ model AudioAsset {
   bytes       Int
   durationSec Float
   normalized  Boolean  @default(false)
-  createdAt   DateTime @default(now())
-  lastUsedAt  DateTime @default(now())
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  lastUsedAt  DateTime @default(now()) @db.Timestamptz(3)
   useCount    Int      @default(1)
 
   messages Message[]
@@ -329,9 +345,9 @@ model EventSubSubscription {
   condition Json
   sessionId String?
 
-  createdAt    DateTime  @default(now())
-  verifiedAt   DateTime?
-  revokedAt    DateTime?
+  createdAt    DateTime  @default(now()) @db.Timestamptz(3)
+  verifiedAt   DateTime? @db.Timestamptz(3)
+  revokedAt    DateTime? @db.Timestamptz(3)
   revokeReason String?
 
   @@unique([channelId, type, version])
@@ -348,7 +364,7 @@ model EventSubSubscription {
 /// numeric Twitch user id (for unique counts) and bounded enum-ish values.
 model EventLog {
   id         BigInt   @id @default(autoincrement())
-  occurredAt DateTime @default(now())
+  occurredAt DateTime @default(now()) @db.Timestamptz(3)
   /// Closed vocabulary, enforced in code so adding one isn't a migration.
   type      String  @db.VarChar(64)
   channelId String?
@@ -405,9 +421,9 @@ model Session {
   csrfToken    String
   userAgent    String?
   ip           String?
-  createdAt    DateTime @default(now())
-  lastSeenAt   DateTime @default(now())
-  expiresAt    DateTime
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  lastSeenAt   DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt    DateTime @db.Timestamptz(3)
 
   @@index([twitchUserId])
   @@index([expiresAt])
@@ -417,8 +433,8 @@ model OAuthState {
   state        String   @id
   codeVerifier String
   redirectTo   String?
-  createdAt    DateTime @default(now())
-  expiresAt    DateTime
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt    DateTime @db.Timestamptz(3)
 
   @@index([expiresAt])
 }

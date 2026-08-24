@@ -6,32 +6,41 @@ import { startMetricsServer } from "./metrics/server.js";
 import { recordEvent, shutdownEvents } from "./analytics/events.js";
 import { setKnownChannels } from "./metrics/labels.js";
 import { syncVoices } from "./tts/voices.js";
+import { runWorker, stopWorker } from "./tts/worker.js";
+import { reap, housekeep } from "./tts/reaper.js";
+import { startEventSub, stopEventSub } from "./twitch/eventsub.js";
 
 async function main(): Promise<void> {
-  logger.info(
-    { version: env.APP_VERSION, node: process.versions.node },
-    "starting plomtts-twitch",
-  );
+  logger.info({ version: env.APP_VERSION, node: process.versions.node }, "starting plomtts-twitch");
 
   await prisma.$connect();
 
-  // Bound the channel metric label before anything can emit one.
   const channels = await prisma.channel.findMany({ select: { login: true } });
   setKnownChannels(channels.map((c) => c.login));
+
+  // Recover anything a previous crash left mid-flight BEFORE the worker or any
+  // widget can claim: every transition is guarded, so a crash can only strand a
+  // row in GENERATING or PLAYING.
+  await reap().catch((err) => logger.error({ err }, "boot reap failed"));
 
   const metricsApp = await startMetricsServer();
   logger.info({ port: env.METRICS_PORT }, "metrics server listening");
 
-  // Warm the voice cache. Deliberately NOT awaited: plomtts /voices blocks
-  // behind any in-flight generation and can take ~5 min during a GPU cold
-  // start, and the app must come up and serve /api/health regardless.
-  void syncVoices().catch((err) =>
-    logger.warn({ err }, "initial voice sync failed; retrying on the next refresh"),
-  );
-
   const app = await buildApp();
   await app.listen({ host: env.HOST, port: env.PORT });
   logger.info({ port: env.PORT }, "app listening");
+
+  // Deliberately not awaited: plomtts /voices blocks behind any in-flight
+  // generation and can take ~5 min during a GPU cold start. The app must serve
+  // /api/health regardless.
+  void syncVoices().catch((err) => logger.warn({ err }, "initial voice sync failed"));
+  void startEventSub().catch((err) => logger.error({ err }, "eventsub startup failed"));
+  void runWorker().catch((err) => logger.error({ err }, "tts worker crashed"));
+
+  const reaper = setInterval(() => void reap().catch(() => undefined), env.REAPER_TICK_MS);
+  const keeper = setInterval(() => void housekeep().catch(() => undefined), 3_600_000);
+  reaper.unref();
+  keeper.unref();
 
   recordEvent({ type: "system.boot", props: { reason: "startup" } });
 
@@ -40,10 +49,14 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     logger.info({ signal }, "shutting down");
+    clearInterval(reaper);
+    clearInterval(keeper);
+    stopWorker();
+    stopEventSub();
     try {
       await app.close();
       await metricsApp.close();
-      // Flush BEFORE closing the pool, or the last second of events is lost.
+      // Flush BEFORE closing the pool or the last second of events is lost.
       await shutdownEvents();
       await prisma.$disconnect();
     } catch (err) {

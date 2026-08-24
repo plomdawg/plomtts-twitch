@@ -11,7 +11,9 @@ const Env = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("production"),
   PORT: z.coerce.number().int().default(8000),
   HOST: z.string().default("0.0.0.0"),
-  LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
+  LOG_LEVEL: z
+    .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
+    .default("info"),
   /// Used for the OAuth redirect and for generated widget URLs.
   PUBLIC_URL: z.string().url().default("https://ttv.plom.one"),
   APP_VERSION: z.string().default("dev"),

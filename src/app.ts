@@ -9,6 +9,7 @@ import sessionPlugin from "./plugins/session.js";
 import { registerHealthRoute } from "./health/basic.js";
 import authRoutes from "./routes/auth.js";
 import dashboardRoutes from "./routes/dashboard.js";
+import widgetRoutes from "./routes/widget.js";
 import { env } from "./env.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -50,6 +51,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   await app.register(authRoutes);
   await app.register(dashboardRoutes);
+  await app.register(widgetRoutes);
 
   await app.register(fastifyStatic, {
     root: PUBLIC_DIR,
@@ -74,9 +76,17 @@ export async function buildApp(): Promise<FastifyInstance> {
   const sendSpa = (reply: import("fastify").FastifyReply) =>
     reply.type("text/html").header("cache-control", "no-store").sendFile("app/index.html");
 
-  // @fastify/static with index:false answers `/` with 403 rather than falling
-  // through to the not-found handler, so the root needs its own route.
+  // @fastify/static with index:false answers a DIRECTORY request with 403
+  // rather than falling through to the not-found handler, so every directory
+  // entry point needs an explicit route.
   app.get("/", async (_req, reply) => sendSpa(reply));
+
+  // The OBS browser source. Served with no-store so a scene switch always picks
+  // up the current build instead of pinning a stale widget across a deploy.
+  const sendWidget = (reply: import("fastify").FastifyReply) =>
+    reply.type("text/html").header("cache-control", "no-store").sendFile("widget/index.html");
+  app.get("/widget", async (_req, reply) => sendWidget(reply));
+  app.get("/widget/", async (_req, reply) => sendWidget(reply));
 
   /**
    * SPA fallback, deliberately narrow.

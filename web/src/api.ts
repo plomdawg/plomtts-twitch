@@ -52,3 +52,17 @@ export interface Status {
   politenessGapMs: number;
   version: string;
 }
+
+export interface QueueItem {
+  id: string;
+  status: string;
+  text: string;
+  voiceId: string | null;
+  bits: number;
+  requesterDisplayName: string | null;
+  isAnonymous: boolean;
+  rejectionReason: string | null;
+  truncated: boolean;
+  durationSec: number | null;
+  createdAt: string;
+}

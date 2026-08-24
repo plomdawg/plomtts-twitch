@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { api, type Me, type Voice, type Status } from "./api";
+import { api, type Me, type Voice, type Status, type QueueItem } from "./api";
+import { WidgetPanel, TestPanel, QueuePanel } from "./panels";
 
 const CHEER_EXAMPLE = "cheer100 Kratos: hello chat";
 
@@ -219,6 +220,22 @@ function Dashboard({
   status: Status | null;
 }) {
   const ch = me.channel!;
+  const [queue, setQueue] = useState<QueueItem[]>([]);
+  const [widgetConfigured, setWidgetConfigured] = useState(false);
+
+  const refresh = () => {
+    api<{ items: QueueItem[] }>("/api/queue").then((r) => setQueue(r.items)).catch(() => {});
+    api<{ channel: { widgetConfigured: boolean } }>("/api/channel")
+      .then((r) => setWidgetConfigured(r.channel.widgetConfigured))
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    refresh();
+    const t = setInterval(refresh, 3000);
+    return () => clearInterval(t);
+  }, []);
+
   return (
     <div className="space-y-8">
       <div className="flex flex-wrap items-center gap-3">
@@ -241,8 +258,12 @@ function Dashboard({
       </div>
 
       <div className="grid gap-3 sm:grid-cols-3">
-        <Stat label="Queue" value="0" hint="nothing waiting" />
-        <Stat label="Voices" value={String(status?.voices.selectable ?? voices.length)} hint="selectable" />
+        <Stat label="In queue" value={String(queue.length)} hint="waiting or playing" />
+        <Stat
+          label="Voices"
+          value={String(status?.voices.selectable ?? voices.length)}
+          hint="chat can pick these"
+        />
         <Stat
           label="GPU politeness"
           value={`${((status?.politenessGapMs ?? 1500) / 1000).toFixed(1)}s`}
@@ -250,13 +271,15 @@ function Dashboard({
         />
       </div>
 
-      <Panel tone="accent" className="space-y-1.5">
-        <h2 className="text-sm font-semibold">Cheer ingestion isn’t live yet</h2>
-        <p className="text-sm leading-relaxed text-muted">
-          Sign-in, the voice catalogue and the queue are wired up. Connecting to Twitch EventSub
-          and playing audio through OBS is the next step.
-        </p>
-      </Panel>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <WidgetPanel configured={widgetConfigured} />
+        <TestPanel voices={voices} onSent={refresh} />
+      </div>
+
+      <section className="space-y-3">
+        <SectionTitle title="Queue" hint={queue.length ? `${queue.length} items` : undefined} />
+        <QueuePanel items={queue} />
+      </section>
 
       <section className="space-y-3">
         <SectionTitle title="Voices your chat can pick" hint={`${voices.length} available`} />
