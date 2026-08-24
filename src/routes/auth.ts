@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { prisma } from "../db.js";
+import { startEventSubForChannel } from "../twitch/eventsub.js";
 import { env, allowedLogins, adminLogins } from "../env.js";
 import { logger } from "../log/logger.js";
 import { recordEvent } from "../analytics/events.js";
@@ -103,6 +104,29 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
           },
         });
       }
+      /**
+       * Clear a terminal status on re-auth.
+       *
+       * REVOKED is set after three failed token refreshes and is excluded from
+       * every startEventSub query, and DISABLED means "was not on the
+       * allowlist" — which is no longer true, since we are inside the allowed
+       * branch. Without this reset, signing in again left the channel in a
+       * state where ingest rejects every cheer as channel_disabled and no
+       * restart could recover it.
+       */
+      if (channel.status === "REVOKED" || channel.status === "DISABLED") {
+        await prisma.channel.update({ where: { id: channel.id }, data: { status: "PENDING" } });
+        logger.info({ login, from: channel.status }, "channel status cleared on re-auth");
+      }
+
+      // Begin ingesting NOW rather than at the next container restart. Only DB
+      // reads are awaited; the WebSocket connect itself is fire-and-forget, so
+      // this does not hold up the redirect. A failure here must not fail the
+      // login — the dashboard is still usable and the boot path will retry.
+      await startEventSubForChannel(channel.id).catch((err) =>
+        logger.error({ err, login }, "eventsub start after login failed"),
+      );
+
       recordEvent({ type: "channel.installed", channelId: channel.id, actorId: user.id, props: { via: "oauth" } });
     }
 

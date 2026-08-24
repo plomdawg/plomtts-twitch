@@ -281,6 +281,49 @@ export async function startEventSub(): Promise<void> {
   }
 }
 
+/**
+ * Start (or restart) the client for ONE channel.
+ *
+ * Called from the OAuth callback, so a fresh install — or a re-auth after a
+ * revocation — begins ingesting immediately. startEventSub() above only ever
+ * runs at boot, which meant a channel created afterwards had no client at all:
+ * signing in appeared to work, the dashboard reported ACTIVE, and not a single
+ * cheer arrived until somebody restarted the container.
+ *
+ * It also made REVOKED a trap state. tokens.ts sets REVOKED after three failed
+ * refreshes, startEventSub() excludes REVOKED from its query, and the callback
+ * did not reset the status — so the "reconnect" repair the schema documents
+ * could not work by any route short of hand-editing the database.
+ *
+ * Idempotent: an existing client is stopped and replaced, so signing in twice
+ * cannot leave two sockets subscribed to the same events and double every cheer.
+ */
+export async function startEventSubForChannel(channelId: string): Promise<void> {
+  if (!env.TWITCH_CLIENT_ID || !env.TWITCH_CLIENT_SECRET) {
+    logger.warn("twitch not configured — eventsub disabled");
+    return;
+  }
+  const ch = await prisma.channel.findUnique({
+    where: { id: channelId },
+    include: { tokens: true },
+  });
+  if (!ch) return;
+  if (!ch.tokens.some((t) => t.purpose === "BROADCASTER")) {
+    logger.info({ channel: ch.login }, "no broadcaster grant yet — not starting eventsub");
+    return;
+  }
+
+  const existing = clients.get(channelId);
+  if (existing) {
+    existing.stop();
+    clients.delete(channelId);
+  }
+  const c = new EventSubClient(ch.id, ch.twitchUserId, ch.login);
+  clients.set(ch.id, c);
+  c.start();
+  logger.info({ channel: ch.login }, "eventsub client started for channel");
+}
+
 export function stopEventSub(): void {
   for (const c of clients.values()) c.stop();
   clients.clear();
