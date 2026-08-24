@@ -4,12 +4,14 @@ import { logger } from "../log/logger.js";
 import { withMessage, log } from "../log/context.js";
 import { gate, sleep } from "./gate.js";
 import { generate, probeBackend, VoiceNotFound, BadRequest } from "./client.js";
-import { contentHash, storeAudio, touchAsset, newMediaKey } from "./store.js";
+import { newAssetId, stageAudio, commitStaged, discardStaged, newMediaKey } from "./store.js";
+import { judge, expectedMaxSeconds } from "./duration.js";
+import { forTts } from "./prompt.js";
 import { recordEvent } from "../analytics/events.js";
 import { voiceLabel, channelLabel } from "../metrics/labels.js";
 import {
   ttsDuration, ttsRequests, ttsLastSuccess, ttsConsecutiveFailures,
-  cacheLookups, backendReady, messagesTotal,
+  backendReady, messagesTotal,
 } from "../metrics/registry.js";
 import { bus } from "../realtime/bus.js";
 
@@ -117,17 +119,8 @@ async function processOne(msg: Claimed): Promise<void> {
     return;
   }
 
-  // Cache first — a repeated copypasta costs zero GPU, and replay is instant.
-  const hash = contentHash(voiceId, msg.text);
-  const cached = await prisma.audioAsset.findUnique({ where: { id: hash } });
-  if (cached) {
-    cacheLookups.inc({ result: "hit" });
-    await touchAsset(hash);
-    await markReady(msg, hash, cached.durationSec);
-    log().info({ hash, source: "cache" }, "ready from cache");
-    return;
-  }
-  cacheLookups.inc({ result: "miss" });
+  // No caching, by design: every delivery is a fresh take. See newAssetId().
+  const hash = newAssetId(msg.id);
 
   // Park rather than fail while the GPU is cold. A naive retry here would stack
   // three invisible 5-minute jobs behind each other.
@@ -140,19 +133,72 @@ async function processOne(msg: Claimed): Promise<void> {
   }
   backendReady.set(1);
 
+  const settings = await prisma.channelSettings.findUnique({ where: { channelId: msg.channelId } });
+  const hardCap = settings?.maxTtsSeconds ?? 60;
+
   const startedAt = Date.now();
   try {
-    // ONE gate entry — dedupe already serializes and instruments. Nesting a
-    // second gate call here self-deadlocks (see gate.ts).
-    const audio = await gate.dedupe(hash, () => generate(msg.text, voiceId));
+    // gate.run() is a TOP-LEVEL entry — do not nest another gate call inside it
+    // (see gate.ts; nesting self-deadlocks). Coalescing is gone with the cache:
+    // two viewers cheering the same text now get two distinct takes.
+    // Terminal punctuation is what stops the model running on (see prompt.ts).
+    // Only the PROMPT is padded — msg.text stays exactly what the viewer typed,
+    // so the overlay shows their words, not ours.
+    const prompt = forTts(msg.text);
+    const audio = await gate.run(() => generate(prompt, voiceId));
     const elapsedMs = Date.now() - startedAt;
+
+    /**
+     * Validate BEFORE storing.
+     *
+     * Fish S2 runs on with short prompts and emits a long clip that echoes the
+     * reference speaker. Storing first would cache that garbage under the
+     * content hash, so every future cheer of the same text — and every replay —
+     * would serve it forever without ever calling the model again. That is
+     * exactly how "it plays the source mp3" became reproducible.
+     */
+    // Render + measure first; publish only if it is sane.
+    const staged = await stageAudio(audio.bytes);
+    const verdict = judge(staged.durationSec, msg.text, hardCap);
+    if (verdict.tooLong || verdict.degenerate) {
+      ttsDuration.observe({ voice: voiceLabel(voiceId), result: "error" }, elapsedMs / 1000);
+      ttsRequests.inc({
+        voice: voiceLabel(voiceId),
+        result: "error",
+        reason: verdict.tooLong ? "too_long" : "degenerate",
+      });
+      gate.observe(elapsedMs);
+      await discardStaged(staged);
+      log().warn(
+        {
+          seconds: Number(verdict.seconds.toFixed(2)),
+          expectedMax: Number(expectedMaxSeconds(msg.text).toFixed(1)),
+          hardCap,
+          textLen: msg.text.length,
+          attempt: msg.attempts,
+        },
+        verdict.tooLong ? "tts output exceeds the hard cap — discarding" : "tts run-on detected — discarding",
+      );
+
+      if (!verdict.tooLong && msg.attempts < env.TTS_MAX_ATTEMPTS) {
+        // Generation is stochastic (plomtts seeds randomly when seed=0), so a
+        // plain retry usually produces a sane clip. Short delay, not the full
+        // backoff — nothing is wrong with the backend.
+        await requeue(msg, 2_000);
+        return;
+      }
+      await fail(msg, verdict.tooLong ? "too_long" : "degenerate_output",
+        `generated ${verdict.seconds.toFixed(1)}s for ${msg.text.length} chars`);
+      return;
+    }
+
     ttsDuration.observe({ voice: voiceLabel(voiceId), result: "ok" }, elapsedMs / 1000);
     ttsRequests.inc({ voice: voiceLabel(voiceId), result: "ok", reason: "" });
     ttsLastSuccess.setToCurrentTime();
     consecutiveFailures = 0;
     ttsConsecutiveFailures.set(0);
 
-    const stored = await storeAudio(hash, voiceId, audio.bytes, audio.reportedDurationSec);
+    const stored = await commitStaged(hash, voiceId, staged);
     await markReady(msg, hash, stored.durationSec);
 
     log().info(

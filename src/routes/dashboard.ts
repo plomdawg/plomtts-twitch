@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { prisma } from "../db.js";
+import type { Prisma } from "../generated/prisma/index.js";
 import { requireSession, requireCsrf } from "../plugins/session.js";
 import { listSelectableVoices, syncVoices } from "../tts/voices.js";
 import { gate } from "../tts/gate.js";
@@ -8,7 +9,7 @@ import { env } from "../env.js";
 import { recordEvent } from "../analytics/events.js";
 import { VOICE_RISK } from "../tts/voiceRisk.js";
 import { getAvatar } from "../tts/avatars.js";
-import { mintWidgetToken, widgetPresence } from "./widget.js";
+import { mintWidgetToken, widgetPresence, widgetViewport } from "./widget.js";
 import { newMediaKey } from "../tts/store.js";
 import { ingest } from "../domain/ingest.js";
 import { bus } from "../realtime/bus.js";
@@ -89,6 +90,7 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
       },
       widget: {
         ...presence,
+        viewport: widgetViewport(channel.id),
         // The actionable case: audio is generated and waiting, but nothing is
         // connected to play it. This is why "I sent a test and heard nothing".
         starving: !presence.connected && readyWaiting > 0,
@@ -202,6 +204,52 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
         bits: 0,
         rawText: prefixed,
       });
+    },
+  );
+
+  /**
+   * Live overlay tweaks. Applied to the running OBS source over SSE, so the
+   * streamer can resize the card mid-stream without touching OBS.
+   */
+  app.patch<{ Body: Record<string, unknown> }>(
+    "/api/settings/overlay",
+    { preHandler: [requireSession, requireCsrf] },
+    async (req, reply) => {
+      const channel = await prisma.channel.findUnique({
+        where: { twitchUserId: req.session!.twitchUserId },
+        include: { settings: true },
+      });
+      if (!channel?.settings) return reply.code(404).send({ error: "no_channel" });
+
+      const body = req.body ?? {};
+      const current = (channel.settings.overlay as Record<string, unknown>) ?? {};
+      const next: Record<string, unknown> = { ...current };
+
+      // Allowlist + clamp. This JSON reaches a browser source rendering on a
+      // live broadcast; an unbounded scale would blank the overlay.
+      const num = (k: string, lo: number, hi: number) => {
+        if (typeof body[k] === "number" && Number.isFinite(body[k])) {
+          next[k] = Math.min(hi, Math.max(lo, body[k] as number));
+        }
+      };
+      const bool = (k: string) => {
+        if (typeof body[k] === "boolean") next[k] = body[k];
+      };
+      num("scale", 0.5, 3);
+      num("maxWidthRem", 20, 90);
+      num("padRem", 0, 10);
+      num("lines", 1, 20);
+      bool("showText");
+      bool("showAvatar");
+      bool("showAuthor");
+      if (typeof body.anchor === "string" && /^[tmb][lcr]$/.test(body.anchor)) next.anchor = body.anchor;
+
+      await prisma.channelSettings.update({
+        where: { channelId: channel.id },
+        data: { overlay: next as Prisma.InputJsonValue },
+      });
+      bus.broadcast(channel.id, { type: "settings-changed" });
+      return { overlay: next };
     },
   );
 
@@ -361,7 +409,6 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
 
       const msg = await prisma.message.findFirst({
         where: { id: req.params.id, channelId: channel.id },
-        include: { audio: true },
       });
       if (!msg) return reply.code(404).send({ error: "not_found" });
       if (msg.redactedAt) return reply.code(410).send({ error: "redacted" });
@@ -371,15 +418,19 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
         _max: { priority: true },
       });
       const priority = (top._max.priority ?? 0) + 1;
-      const hasAudio = Boolean(msg.audio);
 
       await prisma.message.update({
         where: { id: msg.id },
         data: {
-          status: hasAudio ? "READY" : "PENDING",
+          // Always regenerate. Audio is no longer content-addressed or reused,
+          // so a replay is a genuinely new take rather than the same clip —
+          // and a replay can never resurrect a degenerate generation.
+          status: "PENDING",
+          audioId: null,
+          mediaKey: null,
+          durationSec: null,
+          attempts: 0,
           priority,
-          // Fresh TTL, and reset the playback counters so a replay is not
-          // instantly refused by the convergence guard.
           expiresAt: new Date(Date.now() + 10 * 60_000),
           playAttempts: 0,
           playedMs: 0,
@@ -387,13 +438,12 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
           error: null,
           leaseOwner: null,
           leaseExpiresAt: null,
-          ...(hasAudio ? { mediaKey: newMediaKey() } : { audioId: null, attempts: 0 }),
         },
       });
       bus.broadcast(channel.id, { type: "wake", reason: "bumped" });
       bus.broadcast(channel.id, { type: "queue-changed" });
       recordEvent({ type: "dashboard.action", channelId: channel.id, props: { action: "replay" } });
-      return { replayed: true, regenerating: !hasAudio, priority };
+      return { replayed: true, regenerating: true, priority };
     },
   );
 

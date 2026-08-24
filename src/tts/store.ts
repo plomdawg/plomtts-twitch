@@ -7,11 +7,20 @@ import { logger } from "../log/logger.js";
 import { prisma } from "../db.js";
 import { audioEvicted } from "../metrics/registry.js";
 
-/** Content hash. Bump TTS_PARAM_VERSION to invalidate the whole cache. */
-export function contentHash(voiceId: string, text: string): string {
+/**
+ * Per-generation asset id. Deliberately NOT a content hash.
+ *
+ * Caching by content was removed on purpose: TTS is stochastic, so every
+ * delivery should be a fresh take. It also means one degenerate generation can
+ * never be cached and replayed forever for a given phrase — which is exactly
+ * how a run-on clip became permanently attached to the word "test".
+ *
+ * Cost: a repeated copypasta now costs GPU every time. The duty-cycle controls
+ * in gate.ts are what keep that from starving Home Assistant's voice assistant.
+ */
+export function newAssetId(messageId: string): string {
   return createHash("sha256")
-    // \x1f separators so ("a","bc") and ("ab","c") can never collide.
-    .update(`${voiceId}\x1f${text}\x1f${env.TTS_PARAM_VERSION}`)
+    .update(`${messageId}\x1f${randomBytes(8).toString("hex")}\x1f${env.TTS_PARAM_VERSION}`)
     .digest("hex");
 }
 
@@ -32,15 +41,24 @@ export interface StoredAudio {
   normalized: boolean;
 }
 
-export async function storeAudio(
-  hash: string,
-  voiceId: string,
-  raw: Buffer,
-  reportedDurationSec: number | null,
-): Promise<StoredAudio> {
-  const rel = relPath(hash);
-  const abs = absPath(rel);
-  await fs.mkdir(path.dirname(abs), { recursive: true });
+export interface StagedAudio {
+  tmpPath: string;
+  bytes: number;
+  durationSec: number;
+  normalized: boolean;
+}
+
+/**
+ * Render and measure, but do NOT publish.
+ *
+ * Duration is probed from a real file rather than a pipe: `ffprobe -f mp3
+ * pipe:0` cannot determine MP3 duration from a non-seekable stream and returns
+ * nothing, which previously read as "unmeasurable, allow" and let a 31-second
+ * run-on onto the stream for the text "hi".
+ */
+export async function stageAudio(raw: Buffer): Promise<StagedAudio> {
+  await fs.mkdir(env.AUDIO_DIR, { recursive: true });
+  const tmpPath = path.join(env.AUDIO_DIR, `.stage-${process.pid}-${randomBytes(6).toString("hex")}.mp3`);
 
   let out = raw;
   let normalized = false;
@@ -49,31 +67,38 @@ export async function storeAudio(
       out = await loudnorm(raw);
       normalized = true;
     } catch (err) {
-      logger.warn({ err, voiceId }, "loudness normalize failed; storing raw audio");
+      logger.warn({ err }, "loudness normalize failed; staging raw audio");
     }
   }
-
-  // Write-then-rename: a crash mid-write must never leave a truncated mp3 that
-  // we later serve to a live stream.
-  const tmp = `${abs}.${process.pid}.tmp`;
-  await fs.writeFile(tmp, out);
-  await fs.rename(tmp, abs);
-
-  const durationSec = (await probeDuration(abs)) ?? reportedDurationSec ?? 0;
-
-  await prisma.audioAsset.upsert({
-    where: { id: hash },
-    create: { id: hash, voiceId, path: rel, bytes: out.length, durationSec, normalized },
-    update: { lastUsedAt: new Date(), useCount: { increment: 1 } },
-  });
-
-  return { hash, rel, bytes: out.length, durationSec, normalized };
+  await fs.writeFile(tmpPath, out);
+  const durationSec = (await probeDuration(tmpPath)) ?? 0;
+  return { tmpPath, bytes: out.length, durationSec, normalized };
 }
 
-export async function touchAsset(hash: string): Promise<void> {
-  await prisma.audioAsset
-    .update({ where: { id: hash }, data: { lastUsedAt: new Date(), useCount: { increment: 1 } } })
-    .catch(() => undefined);
+export async function discardStaged(st: StagedAudio): Promise<void> {
+  await fs.unlink(st.tmpPath).catch(() => undefined);
+}
+
+/** Publish a staged clip under its asset id. */
+export async function commitStaged(
+  assetId: string,
+  voiceId: string,
+  st: StagedAudio,
+): Promise<StoredAudio> {
+  const rel = relPath(assetId);
+  const abs = absPath(rel);
+  await fs.mkdir(path.dirname(abs), { recursive: true });
+  // rename is atomic on the same filesystem, so a crash can never leave a
+  // truncated mp3 that we then serve to a live stream.
+  await fs.rename(st.tmpPath, abs);
+
+  await prisma.audioAsset.create({
+    data: {
+      id: assetId, voiceId, path: rel,
+      bytes: st.bytes, durationSec: st.durationSec, normalized: st.normalized,
+    },
+  });
+  return { hash: assetId, rel, bytes: st.bytes, durationSec: st.durationSec, normalized: st.normalized };
 }
 
 /**

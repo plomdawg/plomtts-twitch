@@ -38,6 +38,10 @@ interface WidgetConn {
 }
 const connections = new Map<string, Map<string, WidgetConn>>();
 
+export interface Viewport { w: number; h: number; dpr: number; obs: boolean; obsVersion: string | null }
+/** Last viewport reported by a widget, per channel. */
+const viewports = new Map<string, Viewport>();
+
 function addConn(channelId: string, connId: string, clientId: string): void {
   let m = connections.get(channelId);
   if (!m) connections.set(channelId, (m = new Map()));
@@ -51,6 +55,10 @@ function pingConn(channelId: string, connId: string): void {
 
 function dropConn(channelId: string, connId: string): void {
   connections.get(channelId)?.delete(connId);
+}
+
+export function widgetViewport(channelId: string): Viewport | null {
+  return viewports.get(channelId) ?? null;
 }
 
 export function widgetPresence(channelId: string, staleMs: number): {
@@ -136,7 +144,7 @@ export default async function widgetRoutes(app: FastifyInstance): Promise<void> 
    * The token arrives in the BODY, never a query param: a fragment never
    * reaches the server at all, and a body does not land in the access log.
    */
-  app.post<{ Body: { token?: string } }>("/api/widget/session", async (req, reply) => {
+  app.post<{ Body: { token?: string; viewport?: Partial<Viewport> } }>("/api/widget/session", async (req, reply) => {
     const token = req.body?.token;
     if (!token || typeof token !== "string") {
       return reply.code(400).send({ error: "missing_token" });
@@ -174,6 +182,16 @@ export default async function widgetRoutes(app: FastifyInstance): Promise<void> 
       where: { id: channel.id },
       data: { widgetLastSeenAt: new Date(), widgetLastSeenIp: req.ip },
     });
+    const vp = req.body?.viewport;
+    if (vp && Number.isFinite(vp.w) && Number.isFinite(vp.h)) {
+      viewports.set(channel.id, {
+        w: Math.round(vp.w as number),
+        h: Math.round(vp.h as number),
+        dpr: Number(vp.dpr) || 1,
+        obs: Boolean(vp.obs),
+        obsVersion: typeof vp.obsVersion === "string" ? vp.obsVersion : null,
+      });
+    }
     recordEvent({ type: "widget.connected", channelId: channel.id });
 
     return {

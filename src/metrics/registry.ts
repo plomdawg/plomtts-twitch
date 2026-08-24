@@ -150,14 +150,7 @@ export const backendReady = new Gauge({
   registers: [registry],
 });
 
-// ── cache & disk ───────────────────────────────────────────────────────────
-
-export const cacheLookups = new Counter({
-  name: "plomtts_twitch_cache_lookups_total",
-  help: "Audio cache lookups",
-  labelNames: ["result"] as const,
-  registers: [registry],
-});
+// ── disk ───────────────────────────────────────────────────────────
 
 export const audioFiles = new Gauge({
   name: "plomtts_twitch_audio_files",

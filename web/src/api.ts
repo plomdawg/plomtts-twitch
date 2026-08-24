@@ -79,10 +79,16 @@ export interface QueueItem {
   priority?: number;
 }
 
+export interface Viewport {
+  w: number; h: number; dpr: number; obs: boolean; obsVersion: string | null;
+}
+
 export interface WidgetPresence {
   connected: boolean;
   count: number;
   lastSeenMsAgo: number | null;
+  connectedForMs?: number | null;
   starving: boolean;
   readyWaiting: number;
+  viewport: Viewport | null;
 }

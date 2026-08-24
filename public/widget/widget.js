@@ -77,6 +77,22 @@
   /** OBS's CEF runs with --autoplay-policy=no-user-gesture-required. */
   const IN_OBS = typeof window.obsstudio === "object" && window.obsstudio !== null;
 
+  /**
+   * The browser-source dimensions, reported so the dashboard can tell the
+   * streamer their actual numbers. An OBS source smaller than the canvas gets
+   * upscaled by OBS, which is what "small and low res" looks like — and it is
+   * invisible from inside the page, so only the dashboard can flag it.
+   */
+  function viewportInfo() {
+    return {
+      w: window.innerWidth,
+      h: window.innerHeight,
+      dpr: window.devicePixelRatio || 1,
+      obs: IN_OBS,
+      obsVersion: IN_OBS ? (window.obsstudio.pluginVersion || null) : null,
+    };
+  }
+
   // Read query flags BEFORE the URL is scrubbed below.
   const params = new URLSearchParams(location.search);
   const PREVIEW = params.get("preview") === "1";
@@ -436,7 +452,7 @@
       noteError("no token in URL fragment");
       return false;
     }
-    const res = await api("/api/widget/session", { method: "POST", body: { token } });
+    const res = await api("/api/widget/session", { method: "POST", body: { token, viewport: viewportInfo() } });
     if (res.status === 401) {
       state.conn = "dead";
       noteError("session 401 — token rejected");

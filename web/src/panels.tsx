@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type Voice, type QueueItem, type Stats } from "./api";
+import { api, type Voice, type QueueItem, type Stats, type WidgetPresence } from "./api";
 
 /* ── Widget URL ─────────────────────────────────────────────── */
 
@@ -137,6 +137,63 @@ export function CopyButton({ value, label = "Copy" }: { value: string; label?: s
         label
       )}
     </button>
+  );
+}
+
+/* ── Overlay size + source-resolution advice ────────────────── */
+
+/**
+ * OBS scales a browser source up to fit the canvas. A source smaller than the
+ * canvas therefore renders soft AND proportionally small — and that is
+ * invisible from inside the page, so the dashboard is the only place it can be
+ * diagnosed. We report the widget's real dimensions rather than telling the
+ * streamer to go and check.
+ */
+export function OverlayPanel({
+  widget, scale, onScale,
+}: { widget: WidgetPresence | null; scale: number; onScale: (v: number) => void }) {
+  const vp = widget?.viewport ?? null;
+  const small = vp ? vp.h < 900 || vp.w < 1600 : false;
+
+  return (
+    <div className="space-y-3 rounded-2xl border border-line bg-card p-5">
+      <div>
+        <h3 className="text-sm font-semibold">Overlay size</h3>
+        <p className="mt-0.5 text-xs text-muted">
+          Applies to your live OBS source immediately — no need to touch OBS.
+        </p>
+      </div>
+
+      <div className="flex items-center gap-3">
+        <input
+          type="range" min={0.6} max={2.2} step={0.05} value={scale}
+          onChange={(e) => onScale(Number(e.target.value))}
+          className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-line accent-accent"
+        />
+        <span className="w-12 shrink-0 text-right font-mono text-xs tabular-nums text-muted">
+          {scale.toFixed(2)}×
+        </span>
+      </div>
+
+      {vp ? (
+        small ? (
+          <div className="rounded-xl border border-warn/40 bg-warn/10 p-3 text-xs leading-relaxed">
+            <strong className="font-semibold">Your browser source is {vp.w}×{vp.h}.</strong> OBS
+            upscales it to fill your canvas, which is why the overlay looks soft. Set the source’s
+            Width and Height to your canvas resolution (usually 1920×1080) and the text will be
+            sharp — the size slider above is for taste, not sharpness.
+          </div>
+        ) : (
+          <p className="text-xs text-muted">
+            Browser source is {vp.w}×{vp.h}
+            {vp.dpr !== 1 && ` @${vp.dpr}×`} — good, that renders 1:1.
+            {vp.obsVersion && ` OBS browser ${vp.obsVersion}.`}
+          </p>
+        )
+      ) : (
+        <p className="text-xs text-muted">Connect the widget to see its resolution.</p>
+      )}
+    </div>
   );
 }
 

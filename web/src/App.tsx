@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type Me, type Voice, type Status, type QueueItem, type WidgetPresence, type Stats } from "./api";
-import { WidgetPanel, TestPanel, QueuePanel, HistoryPanel, QueueControls, BitsPanel } from "./panels";
+import { WidgetPanel, TestPanel, QueuePanel, HistoryPanel, QueueControls, BitsPanel, OverlayPanel } from "./panels";
 
 const CHEER_EXAMPLE = "cheer100 Kratos: hello chat";
 
@@ -227,6 +227,8 @@ function Dashboard({
   const [queueEnabled, setQueueEnabled] = useState(true);
   const [toggling, setToggling] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [scale, setScale] = useState(1);
+  const scaleTimer = useRef<number | undefined>(undefined);
   // A silently-swallowed fetch error is why an empty queue looked "normal"
   // while /api/queue was 500ing on every poll. Never hide a failing poll again.
   const [queueError, setQueueError] = useState<string | null>(null);
@@ -237,11 +239,19 @@ function Dashboard({
       .catch((e) => setQueueError(e?.message ?? "request failed"));
     api<{ items: QueueItem[] }>("/api/history?limit=30").then((r) => setHistory(r.items)).catch(() => {});
     api<Stats>("/api/stats").then(setStats).catch(() => {});
-    api<{ channel: { widgetConfigured: boolean }; settings: { queueEnabled: boolean }; widget: WidgetPresence }>("/api/channel")
+    api<{
+      channel: { widgetConfigured: boolean };
+      settings: { queueEnabled: boolean; overlay?: { scale?: number } };
+      widget: WidgetPresence;
+    }>("/api/channel")
       .then((r) => {
         setWidgetConfigured(r.channel.widgetConfigured);
         setWidget(r.widget);
         setQueueEnabled(r.settings.queueEnabled);
+        // Don't stomp the slider mid-drag.
+        if (scaleTimer.current === undefined && typeof r.settings.overlay?.scale === "number") {
+          setScale(r.settings.overlay.scale);
+        }
       })
       .catch(() => {});
   };
@@ -262,6 +272,20 @@ function Dashboard({
       refresh();
     }
   }
+
+  function changeScale(v: number) {
+    setScale(v);
+    // Debounce: a slider drag would otherwise fire a write per pixel, and each
+    // one broadcasts a settings event to the live overlay.
+    window.clearTimeout(scaleTimer.current);
+    scaleTimer.current = window.setTimeout(() => {
+      api("/api/settings/overlay", { method: "PATCH", body: JSON.stringify({ scale: v }) })
+        .catch(() => {})
+        .finally(() => { scaleTimer.current = undefined; });
+    }, 350);
+  }
+
+  useEffect(() => () => window.clearTimeout(scaleTimer.current), []);
 
   async function act(id: string, path: string) {
     setBusyId(id);
@@ -340,6 +364,7 @@ function Dashboard({
       <div className="grid gap-4 lg:grid-cols-2">
         <WidgetPanel configured={widgetConfigured} />
         <TestPanel voices={voices} onSent={refresh} />
+        <OverlayPanel widget={widget} scale={scale} onScale={changeScale} />
       </div>
 
       <section className="space-y-3">
