@@ -786,8 +786,21 @@
     const jitter = base * (0.75 + Math.random() * 0.5); // +/-25%
     const wait = Math.round(Math.min(RECONNECT_CAP_MS, jitter));
     log("reconnect in", wait, "ms (attempt", state.attempt + ")");
-    reconnectTimer = setTimeout(() => {
+    reconnectTimer = setTimeout(async () => {
       reconnectTimer = null;
+      // Re-exchange the session BEFORE reconnecting. The stream 401s whenever
+      // the cookie is missing, evicted or expired, and EventSource cannot read
+      // a status code — it only fires `onerror`. Reconnecting the stream alone
+      // reuses the same dead cookie forever, which is precisely how a deploy
+      // used to silence the overlay for the rest of the stream with no signal
+      // anywhere. openSession() is cheap and idempotent.
+      try {
+        if (!(await openSession())) return; // terminal — the HUD explains why
+      } catch (e) {
+        noteError("reconnect session: " + (e && e.message));
+        scheduleReconnect();
+        return;
+      }
       connectStream();
     }, wait);
   }

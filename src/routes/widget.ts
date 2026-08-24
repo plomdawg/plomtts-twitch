@@ -13,7 +13,12 @@ import { PROTOCOL_VERSION, type WidgetItem, type WidgetSettings } from "../contr
 
 const WSID_COOKIE = "ttv_wsid";
 const WSID_PATH = "/api/widget";
-const SESSION_TTL_MS = 12 * 3_600_000;
+/**
+ * Cookie lifetime. Long, deliberately: an OBS browser source runs unattended
+ * for weeks, and an expiring widget cookie is indistinguishable from a broken
+ * overlay. Nothing is protected by a short one — see requireWidget.
+ */
+const WSID_TTL_MS = 30 * 24 * 3_600_000;
 
 /**
  * Live widget presence, per channel.
@@ -130,9 +135,6 @@ export function widgetPresence(channelId: string, staleMs: number): {
   };
 }
 
-/** widget session id -> channel. In-memory: a restart just re-exchanges. */
-const sessions = new Map<string, { channelId: string; clientId: string; role: "player" | "observer"; expires: number }>();
-
 export function overlaySettings(s: Record<string, unknown> | null | undefined, base: {
   volume: number; interItemGapMs: number;
 }): WidgetSettings {
@@ -154,18 +156,36 @@ export function overlaySettings(s: Record<string, unknown> | null | undefined, b
   };
 }
 
+/**
+ * Resolve the widget's channel from a SIGNED cookie carrying the channel id.
+ *
+ * There is deliberately no session table and no in-memory Map. The previous
+ * version kept sessions in a process-local Map, which meant every deploy
+ * invalidated every widget cookie at once: /api/widget/stream then answered
+ * 401, EventSource cannot read a status code so it only fires `onerror`, and
+ * the client reconnected forever with the same dead cookie. The overlay went
+ * permanently silent on every single restart until a human manually refreshed
+ * the OBS source — and nothing anywhere reported it.
+ *
+ * A signed cookie is the right shape because a widget session carries no
+ * authority: playback is broadcast, nothing can be claimed or consumed, and
+ * anyone may open /widget/<login> regardless. The signature buys only the
+ * ability to skip a DB lookup on a value the client would otherwise be free
+ * to forge. Being self-describing, it survives a restart, which is the whole
+ * point.
+ */
 async function requireWidget(req: FastifyRequest, reply: FastifyReply): Promise<void> {
-  const sid = req.cookies[WSID_COOKIE];
-  const s = sid ? sessions.get(sid) : undefined;
-  if (!s || s.expires < Date.now()) {
+  const raw = req.cookies[WSID_COOKIE];
+  const unsigned = raw ? req.unsignCookie(raw) : null;
+  if (!unsigned?.valid || !unsigned.value) {
     await reply.code(401).send({ error: "widget_session_expired" });
     return;
   }
-  (req as unknown as { widget: typeof s }).widget = s;
+  (req as unknown as { widget: { channelId: string } }).widget = { channelId: unsigned.value };
 }
 
 const widgetOf = (req: FastifyRequest) =>
-  (req as unknown as { widget: { channelId: string; clientId: string; role: "player" | "observer" } }).widget;
+  (req as unknown as { widget: { channelId: string } }).widget;
 
 export default async function widgetRoutes(app: FastifyInstance): Promise<void> {
   /**
@@ -193,19 +213,24 @@ export default async function widgetRoutes(app: FastifyInstance): Promise<void> 
     if (!channel) return reply.code(404).send({ error: "unknown_channel" });
 
     const preview = String((req.query as Record<string, unknown>)?.preview ?? "") === "1";
-    const sid = randomToken(24);
+    // clientId is a label for logs and the presence record, not an identity —
+    // nothing is looked up by it, so it is minted per call and never stored.
     const clientId = randomToken(8);
     // Playback is broadcast, so there is nothing to steal — a preview tab is
     // just another listener. The flag only suppresses mock cycling client-side.
     const role: "player" | "observer" = preview ? "observer" : "player";
-    sessions.set(sid, { channelId: channel.id, clientId, role, expires: Date.now() + SESSION_TTL_MS });
 
-    reply.setCookie(WSID_COOKIE, sid, {
+    reply.setCookie(WSID_COOKIE, channel.id, {
       path: WSID_PATH,
       httpOnly: true,
       secure: true,
       sameSite: "lax",
-      maxAge: SESSION_TTL_MS / 1000,
+      // Signed, so the channel id can live in the cookie itself and survive a
+      // restart. Unsigned would let anyone name any channel — which is not a
+      // disclosure risk here (see requireWidget) but would make presence, the
+      // one signal the streamer relies on, trivially forgeable from anywhere.
+      signed: true,
+      maxAge: WSID_TTL_MS / 1000,
     });
     await prisma.channel.update({
       where: { id: channel.id },
@@ -263,7 +288,7 @@ export default async function widgetRoutes(app: FastifyInstance): Promise<void> 
       send("preview", { on: true, until: p.until, item: await buildPreviewItem(channelId) });
     });
 
-    const { clientId } = widgetOf(req);
+    const clientId = randomToken(8);
     const connId = randomToken(8);
     addConn(channelId, connId, clientId);
     const off = bus.subscribe(channelId, (e: BusEvent) => send(e.type, e));
