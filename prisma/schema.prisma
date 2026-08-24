@@ -144,6 +144,11 @@ model ChannelSettings {
   usernameTemplate String  @default("{user} says")
   volume           Float   @default(1.0)
   interItemGapMs   Int     @default(350)
+  /// Overlay preview: show a silent sample card so the source can be positioned
+  /// in OBS without spending bits. A TIMESTAMP, not a boolean, so it cannot be
+  /// left switched on over a live stream — it lapses on its own.
+  previewUntil DateTime? @db.Timestamptz(3)
+
   /// Widget-owned, churny: anchor/pad/maxw/scale/theme/lines/show-flags.
   /// Validated by zod at the API boundary, not by a migration per knob.
   overlay Json @default("{}")

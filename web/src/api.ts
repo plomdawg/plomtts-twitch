@@ -83,6 +83,8 @@ export interface Viewport {
   w: number; h: number; dpr: number; obs: boolean; obsVersion: string | null;
 }
 
+export interface PreviewState { on: boolean; until: number | null }
+
 export interface WidgetPresence {
   connected: boolean;
   count: number;

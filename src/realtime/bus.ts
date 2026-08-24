@@ -13,6 +13,7 @@ export type BusEvent =
   | { type: "queue-changed" }
   | { type: "settings-changed" }
   | { type: "backend"; state: "ready" | "warming" | "down" }
+  | { type: "preview"; on: boolean; item?: unknown; until?: number }
   | { type: "control"; action: "skip" | "stop" | "replay"; itemId?: string; nonce: string }
   | { type: "revoked"; graceUntil: number };
 

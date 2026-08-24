@@ -9,7 +9,7 @@ import { env } from "../env.js";
 import { recordEvent } from "../analytics/events.js";
 import { VOICE_RISK } from "../tts/voiceRisk.js";
 import { getAvatar } from "../tts/avatars.js";
-import { mintWidgetToken, widgetPresence, widgetViewport } from "./widget.js";
+import { mintWidgetToken, widgetPresence, widgetViewport, buildPreviewItem, previewState } from "./widget.js";
 import { newMediaKey } from "../tts/store.js";
 import { ingest } from "../domain/ingest.js";
 import { bus } from "../realtime/bus.js";
@@ -76,6 +76,7 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
     });
 
     const presence = widgetPresence(channel.id, env.WIDGET_STALE_MS);
+    const preview = await previewState(channel.id);
     const readyWaiting = counts.find((c) => c.status === "READY")?._count._all ?? 0;
 
     return {
@@ -88,6 +89,7 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
         lastEventAt: channel.lastEventAt,
         widgetConfigured: Boolean(channel.widgetTokenHash),
       },
+      preview,
       widget: {
         ...presence,
         viewport: widgetViewport(channel.id),
@@ -204,6 +206,47 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
         bits: 0,
         rawText: prefixed,
       });
+    },
+  );
+
+  /**
+   * Overlay preview: show a silent sample card on the live OBS source so it can
+   * be positioned and sized without spending bits or waiting on the GPU.
+   *
+   * Stored as an EXPIRY, not a flag. Left as a boolean it would eventually be
+   * forgotten and sit on a live broadcast; this lapses on its own. It also
+   * survives the widget reloads the streamer triggers while resizing.
+   */
+  app.post<{ Body: { on?: boolean; minutes?: number } }>(
+    "/api/overlay/preview",
+    { preHandler: [requireSession, requireCsrf] },
+    async (req, reply) => {
+      const channel = await prisma.channel.findUnique({
+        where: { twitchUserId: req.session!.twitchUserId },
+        select: { id: true },
+      });
+      if (!channel) return reply.code(404).send({ error: "no_channel" });
+
+      const on = Boolean(req.body?.on);
+      const minutes = Math.min(60, Math.max(1, Number(req.body?.minutes ?? 15)));
+      const until = on ? new Date(Date.now() + minutes * 60_000) : null;
+
+      await prisma.channelSettings.update({
+        where: { channelId: channel.id },
+        data: { previewUntil: until },
+      });
+      bus.broadcast(channel.id, {
+        type: "preview",
+        on,
+        until: until?.getTime(),
+        ...(on ? { item: await buildPreviewItem(channel.id) } : {}),
+      });
+      recordEvent({
+        type: "dashboard.action",
+        channelId: channel.id,
+        props: { action: on ? "preview_on" : "preview_off" },
+      });
+      return { on, until: until?.getTime() ?? null };
     },
   );
 

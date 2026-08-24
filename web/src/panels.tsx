@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type Voice, type QueueItem, type Stats, type WidgetPresence } from "./api";
+import { api, type Voice, type QueueItem, type Stats, type WidgetPresence, type PreviewState } from "./api";
 
 /* ── Widget URL ─────────────────────────────────────────────── */
 
@@ -150,18 +150,75 @@ export function CopyButton({ value, label = "Copy" }: { value: string; label?: s
  * streamer to go and check.
  */
 export function OverlayPanel({
-  widget, scale, onScale,
-}: { widget: WidgetPresence | null; scale: number; onScale: (v: number) => void }) {
+  widget, scale, onScale, preview, onPreview,
+}: {
+  widget: WidgetPresence | null;
+  scale: number;
+  onScale: (v: number) => void;
+  preview: PreviewState | null;
+  onPreview: (on: boolean) => void;
+}) {
   const vp = widget?.viewport ?? null;
   const small = vp ? vp.h < 900 || vp.w < 1600 : false;
+  const [left, setLeft] = useState<string>("");
+
+  // Live countdown so it is obvious the sample is on and when it lapses.
+  useEffect(() => {
+    if (!preview?.on || !preview.until) { setLeft(""); return; }
+    const tick = () => {
+      const ms = preview.until! - Date.now();
+      if (ms <= 0) { setLeft(""); return; }
+      const m = Math.floor(ms / 60000);
+      const s = Math.floor((ms % 60000) / 1000);
+      setLeft(`${m}:${String(s).padStart(2, "0")}`);
+    };
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => clearInterval(t);
+  }, [preview?.on, preview?.until]);
+
+  const on = Boolean(preview?.on);
 
   return (
     <div className="space-y-3 rounded-2xl border border-line bg-card p-5">
       <div>
-        <h3 className="text-sm font-semibold">Overlay size</h3>
+        <h3 className="text-sm font-semibold">Overlay size &amp; preview</h3>
         <p className="mt-0.5 text-xs text-muted">
           Applies to your live OBS source immediately — no need to touch OBS.
         </p>
+      </div>
+
+      <div
+        className={`flex items-center gap-3 rounded-xl border p-3 ${
+          on ? "border-accent/50 bg-accent/10" : "border-line"
+        }`}
+      >
+        <button
+          role="switch"
+          aria-checked={on}
+          onClick={() => onPreview(!on)}
+          className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${on ? "bg-accent" : "bg-line"}`}
+        >
+          <span
+            className={`absolute top-0.5 size-5 rounded-full bg-white transition-transform ${
+              on ? "translate-x-[1.375rem]" : "translate-x-0.5"
+            }`}
+          />
+        </button>
+        <div className="min-w-0 flex-1 text-xs leading-relaxed">
+          <div className="font-medium text-ink">Show example message</div>
+          <div className="text-muted">
+            {on ? (
+              <>
+                A silent sample card is on your stream right now
+                {left && <> — hides itself in <span className="font-mono tabular-nums">{left}</span></>}.
+                Real messages still play over it.
+              </>
+            ) : (
+              <>Displays a silent sample card so you can position the source. No bits, no audio.</>
+            )}
+          </div>
+        </div>
       </div>
 
       <div className="flex items-center gap-3">

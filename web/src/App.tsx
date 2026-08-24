@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type Me, type Voice, type Status, type QueueItem, type WidgetPresence, type Stats } from "./api";
+import { api, type Me, type Voice, type Status, type QueueItem, type WidgetPresence, type Stats, type PreviewState } from "./api";
 import { WidgetPanel, TestPanel, QueuePanel, HistoryPanel, QueueControls, BitsPanel, OverlayPanel } from "./panels";
 
 const CHEER_EXAMPLE = "cheer100 Kratos: hello chat";
@@ -228,6 +228,7 @@ function Dashboard({
   const [toggling, setToggling] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [scale, setScale] = useState(1);
+  const [preview, setPreview] = useState<PreviewState | null>(null);
   const scaleTimer = useRef<number | undefined>(undefined);
   // A silently-swallowed fetch error is why an empty queue looked "normal"
   // while /api/queue was 500ing on every poll. Never hide a failing poll again.
@@ -243,10 +244,12 @@ function Dashboard({
       channel: { widgetConfigured: boolean };
       settings: { queueEnabled: boolean; overlay?: { scale?: number } };
       widget: WidgetPresence;
+      preview: PreviewState;
     }>("/api/channel")
       .then((r) => {
         setWidgetConfigured(r.channel.widgetConfigured);
         setWidget(r.widget);
+        setPreview(r.preview);
         setQueueEnabled(r.settings.queueEnabled);
         // Don't stomp the slider mid-drag.
         if (scaleTimer.current === undefined && typeof r.settings.overlay?.scale === "number") {
@@ -286,6 +289,19 @@ function Dashboard({
   }
 
   useEffect(() => () => window.clearTimeout(scaleTimer.current), []);
+
+  async function togglePreview(on: boolean) {
+    setPreview({ on, until: on ? Date.now() + 15 * 60_000 : null }); // optimistic
+    try {
+      const r = await api<PreviewState>("/api/overlay/preview", {
+        method: "POST",
+        body: JSON.stringify({ on }),
+      });
+      setPreview(r);
+    } finally {
+      refresh();
+    }
+  }
 
   async function act(id: string, path: string) {
     setBusyId(id);
@@ -364,7 +380,7 @@ function Dashboard({
       <div className="grid gap-4 lg:grid-cols-2">
         <WidgetPanel configured={widgetConfigured} />
         <TestPanel voices={voices} onSent={refresh} />
-        <OverlayPanel widget={widget} scale={scale} onScale={changeScale} />
+        <OverlayPanel widget={widget} scale={scale} onScale={changeScale} preview={preview} onPreview={togglePreview} />
       </div>
 
       <section className="space-y-3">

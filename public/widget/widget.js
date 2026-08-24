@@ -148,6 +148,8 @@
     lastError: "",
 
     current: null, // active Playback, or null
+    preview: null, // sample item while overlay preview is on, else null
+    previewShown: false,
     cardEl: null,
     progEl: null,
     seenNonces: new Set(),
@@ -389,6 +391,41 @@
     state.cardEl = card;
   }
 
+  /* ── preview ──────────────────────────────────────────────────────────
+   *
+   * A persistent sample card so the streamer can position and size the source
+   * in OBS without spending bits or waiting on the GPU. Deliberately SILENT:
+   * it renders the same card the real path renders, but plays no audio and
+   * never touches the queue or the playback lease.
+   *
+   * Real messages always win. If something is playing, the sample yields and
+   * is restored when the deck frees up, so preview can never mask or delay a
+   * paid message.
+   */
+  function setPreview(d) {
+    state.preview = d && d.on ? (d.item || null) : null;
+    if (!state.preview) {
+      if (state.previewShown) {
+        state.previewShown = false;
+        if (!state.current) clearCard(false);
+      }
+      return;
+    }
+    renderPreviewIfIdle();
+  }
+
+  function renderPreviewIfIdle() {
+    if (!state.preview || state.current) return;
+    state.previewShown = true;
+    showCard(state.preview);
+    // No audio, so no real progress. Show a full bar rather than an animating
+    // one — a sample that looks like it is playing is confusing.
+    if (state.progEl) {
+      state.progEl.style.animationName = "none";
+      state.progEl.style.transform = "scaleX(1)";
+    }
+  }
+
   /**
    * Progress is a pure CSS animation over the DECODED duration; VBR MP3 headers
    * routinely lie by seconds. A negative animation-delay resyncs after a reclaim
@@ -613,6 +650,9 @@
       releaseDeck(pb);
       clearCard(false);
       state.current = null;
+      // Real messages always take precedence over the sample card; put it back
+      // once the deck is free so the streamer can keep positioning.
+      if (state.preview) renderPreviewIfIdle();
       // A revoked lease means the server already moved on; a complete would be
       // rejected on leaseSeq anyway.
       if (!pb.revoked) {
@@ -924,6 +964,7 @@
     "wake",
     "control",
     "backend",
+    "preview",
     "ping",
     "reload",
     "revoked",
@@ -1054,6 +1095,10 @@
       case "backend":
         state.backend = d.state || "unknown";
         if (state.backend === "ready") kick("backend-ready");
+        break;
+
+      case "preview":
+        setPreview(d);
         break;
 
       case "ping":

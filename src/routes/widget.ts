@@ -57,6 +57,42 @@ function dropConn(channelId: string, connId: string): void {
   connections.get(channelId)?.delete(connId);
 }
 
+/**
+ * The sample card shown while overlay preview is on. Built from the channel's
+ * real enabled voices so the avatar and the per-voice hue match what a genuine
+ * message will look like — a preview in the wrong colour is worse than none.
+ */
+export async function buildPreviewItem(channelId: string): Promise<WidgetItem> {
+  const settings = await prisma.channelSettings.findUnique({ where: { channelId } });
+  const wanted = settings?.defaultVoiceId ?? null;
+  const voice =
+    (wanted ? await prisma.voice.findUnique({ where: { id: wanted } }) : null) ??
+    (await prisma.voice.findFirst({
+      where: { available: true, riskTag: "fictional" },
+      orderBy: { name: "asc" },
+    }));
+  return {
+    id: "preview",
+    author: "YourViewer",
+    isAnonymous: false,
+    text: "This is what a message looks like on your stream.",
+    voiceId: voice?.id ?? null,
+    voiceName: voice?.name ?? null,
+    avatarUrl: voice ? `/api/voices/${encodeURIComponent(voice.id)}/avatar` : null,
+    durationSec: null,
+  };
+}
+
+export async function previewState(channelId: string): Promise<{ on: boolean; until: number | null }> {
+  const s = await prisma.channelSettings.findUnique({
+    where: { channelId },
+    select: { previewUntil: true },
+  });
+  const until = s?.previewUntil ?? null;
+  const on = Boolean(until && until.getTime() > Date.now());
+  return { on, until: on ? until!.getTime() : null };
+}
+
 export function widgetViewport(channelId: string): Viewport | null {
   return viewports.get(channelId) ?? null;
 }
@@ -228,6 +264,13 @@ export default async function widgetRoutes(app: FastifyInstance): Promise<void> 
       reply.raw.write(`event: ${type}\ndata: ${JSON.stringify({ v: PROTOCOL_VERSION, ts: Date.now(), ...(data as object) })}\n\n`);
     };
     send("hello", { channelId });
+    // A widget reloads every time the source is resized, which is exactly when
+    // preview is in use — so replay the current state on connect rather than
+    // waiting for the next toggle.
+    void previewState(channelId).then(async (p) => {
+      if (!p.on) return;
+      send("preview", { on: true, until: p.until, item: await buildPreviewItem(channelId) });
+    });
 
     const { clientId } = widgetOf(req);
     const connId = randomToken(8);
