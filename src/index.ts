@@ -7,7 +7,7 @@ import { recordEvent, shutdownEvents } from "./analytics/events.js";
 import { setKnownChannels } from "./metrics/labels.js";
 import { syncVoices } from "./tts/voices.js";
 import { runWorker, stopWorker } from "./tts/worker.js";
-import { reap, housekeep } from "./tts/reaper.js";
+import { reap, housekeep, recoverOrphans } from "./tts/reaper.js";
 import { startPlayer, stopPlayer } from "./tts/player.js";
 import { startEventSub, stopEventSub } from "./twitch/eventsub.js";
 
@@ -19,9 +19,14 @@ async function main(): Promise<void> {
   const channels = await prisma.channel.findMany({ select: { login: true } });
   setKnownChannels(channels.map((c) => c.login));
 
-  // Recover anything a previous crash left mid-flight BEFORE the worker or any
-  // widget can claim: every transition is guarded, so a crash can only strand a
-  // row in GENERATING or PLAYING.
+  // Recover anything the previous process left mid-flight BEFORE the worker or
+  // any widget can claim: every transition is guarded, so only GENERATING or
+  // PLAYING can be stranded.
+  //
+  // recoverOrphans() FIRST, and before reap(): no worker is running yet, so
+  // every GENERATING row is orphaned regardless of lease age, and reap()'s TTL
+  // sweep would otherwise EXPIRE the message we are trying to rescue.
+  await recoverOrphans().catch((err) => logger.error({ err }, "boot orphan recovery failed"));
   await reap().catch((err) => logger.error({ err }, "boot reap failed"));
 
   const metricsApp = await startMetricsServer();

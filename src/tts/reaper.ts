@@ -9,6 +9,44 @@ import { bus } from "../realtime/bus.js";
 const GEN_LEASE_MS = 6 * 60_000;
 
 /**
+ * Boot-time recovery: at boot, EVERY GENERATING row is orphaned by definition.
+ *
+ * `reap()` below only requeues a generation lease older than GEN_LEASE_MS, and
+ * that is correct for a running process — a live worker legitimately holds a
+ * row for up to plomtts's own 300s timeout, so a tighter sweep would yank a
+ * message out from under an in-flight generation. At boot it is wrong in the
+ * one case that matters: `runWorker` takes a Postgres advisory lock, so at most
+ * one worker can exist, and it has not started yet. Any GENERATING row belongs
+ * to a dead process however recent its lease looks.
+ *
+ * Without this a `make restart` mid-generation left the row GENERATING with a
+ * dead pid in lockedBy, and step 3 below reached it first — messageTtlSec
+ * defaults to 600s, shorter than the 6-minute lease — so the cheer went
+ * straight to EXPIRED and was never spoken. Note shutdown does not await the
+ * in-flight generation, so this is the ORDINARY deploy path, not a crash path.
+ *
+ * The interrupted attempt is refunded. `attempts` exists to stop retrying a
+ * message that keeps producing bad audio; a deploy is no evidence of that, and
+ * against TTS_MAX_ATTEMPTS of 3 an unrefunded restart silently costs a third of
+ * the budget. claimNext() always increments, so the value is >= 1 here.
+ */
+export async function recoverOrphans(): Promise<void> {
+  const orphaned = await prisma.message.updateMany({
+    where: { status: "GENERATING" },
+    data: {
+      status: "PENDING",
+      lockedBy: null,
+      lockedAt: null,
+      generationStartedAt: null,
+      attempts: { decrement: 1 },
+    },
+  });
+  if (orphaned.count) {
+    logger.warn({ requeued: orphaned.count }, "boot: requeued messages orphaned mid-generation");
+  }
+}
+
+/**
  * Recovery + expiry sweep.
  *
  * Every state transition in this service is a guarded
