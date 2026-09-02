@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { prisma } from "../db.js";
 import type { Prisma } from "../generated/prisma/index.js";
 import { requireSession, requireCsrf } from "../plugins/session.js";
+import { channelScope, guardChannelScope } from "./scope.js";
 import { listSelectableVoices, syncVoices, randomSelectableVoice } from "../tts/voices.js";
 import { gate } from "../tts/gate.js";
 import { probeBackend } from "../tts/client.js";
@@ -43,6 +44,13 @@ function withHasAudio<T extends { audioId: string | null }>(
 }
 
 export default async function dashboardRoutes(app: FastifyInstance): Promise<void> {
+  /**
+   * `?channel=<login>` — admin-only override of "whose dashboard is this".
+   * Instance-level so it also covers routes added to this plugin later; see
+   * scope.ts for why a non-admin gets a 403 rather than their own data.
+   */
+  app.addHook("preHandler", guardChannelScope);
+
   // ── voices ──
   // Served from the Postgres mirror, never proxied live: plomtts GET /voices
   // blocks behind any in-flight generation and would hang the picker for 45s.
@@ -57,8 +65,8 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
       // in front of the server that also drives the house's voice assistant.
       // Every other route here authorizes incidentally by resolving the
       // caller's own channel; this one had no lookup at all.
-      const channel = await prisma.channel.findUnique({
-        where: { twitchUserId: req.session!.twitchUserId },
+      const channel = await prisma.channel.findFirst({
+        where: channelScope(req.session!, req.query),
         select: { id: true },
       });
       if (!channel) return reply.code(404).send({ error: "no_channel" });
@@ -99,8 +107,8 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
 
   // ── channel ──
   app.get("/api/channel", { preHandler: requireSession }, async (req, reply) => {
-    const channel = await prisma.channel.findUnique({
-      where: { twitchUserId: req.session!.twitchUserId },
+    const channel = await prisma.channel.findFirst({
+      where: channelScope(req.session!, req.query),
       include: { settings: true },
     });
     if (!channel) return reply.code(404).send({ error: "no_channel", pending: true });
@@ -141,8 +149,8 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
   });
 
   app.get("/api/queue", { preHandler: requireSession }, async (req, reply) => {
-    const channel = await prisma.channel.findUnique({
-      where: { twitchUserId: req.session!.twitchUserId },
+    const channel = await prisma.channel.findFirst({
+      where: channelScope(req.session!, req.query),
       select: { id: true },
     });
     if (!channel) return reply.code(404).send({ error: "no_channel" });
@@ -191,8 +199,8 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
     "/api/test-message",
     { preHandler: [requireSession, requireCsrf] },
     async (req, reply) => {
-      const channel = await prisma.channel.findUnique({
-        where: { twitchUserId: req.session!.twitchUserId },
+      const channel = await prisma.channel.findFirst({
+        where: channelScope(req.session!, req.query),
         select: { id: true, login: true },
       });
       if (!channel) return reply.code(404).send({ error: "no_channel" });
@@ -227,8 +235,8 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
     "/api/overlay/preview",
     { preHandler: [requireSession, requireCsrf] },
     async (req, reply) => {
-      const channel = await prisma.channel.findUnique({
-        where: { twitchUserId: req.session!.twitchUserId },
+      const channel = await prisma.channel.findFirst({
+        where: channelScope(req.session!, req.query),
         select: { id: true },
       });
       if (!channel) return reply.code(404).send({ error: "no_channel" });
@@ -291,8 +299,8 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
     "/api/settings",
     { preHandler: [requireSession, requireCsrf] },
     async (req, reply) => {
-      const channel = await prisma.channel.findUnique({
-        where: { twitchUserId: req.session!.twitchUserId },
+      const channel = await prisma.channel.findFirst({
+        where: channelScope(req.session!, req.query),
         select: { id: true },
       });
       if (!channel) return reply.code(404).send({ error: "no_channel" });
@@ -338,8 +346,8 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
     "/api/settings/overlay",
     { preHandler: [requireSession, requireCsrf] },
     async (req, reply) => {
-      const channel = await prisma.channel.findUnique({
-        where: { twitchUserId: req.session!.twitchUserId },
+      const channel = await prisma.channel.findFirst({
+        where: channelScope(req.session!, req.query),
         include: { settings: true },
       });
       if (!channel?.settings) return reply.code(404).send({ error: "no_channel" });
@@ -391,8 +399,8 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
     "/api/history",
     { preHandler: requireSession },
     async (req, reply) => {
-      const channel = await prisma.channel.findUnique({
-        where: { twitchUserId: req.session!.twitchUserId },
+      const channel = await prisma.channel.findFirst({
+        where: channelScope(req.session!, req.query),
         select: { id: true },
       });
       if (!channel) return reply.code(404).send({ error: "no_channel" });
@@ -424,8 +432,8 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
    * a number the streamer cannot reconcile is worse than no number.
    */
   app.get("/api/stats", { preHandler: requireSession }, async (req, reply) => {
-    const channel = await prisma.channel.findUnique({
-      where: { twitchUserId: req.session!.twitchUserId },
+    const channel = await prisma.channel.findFirst({
+      where: channelScope(req.session!, req.query),
       select: { id: true, lifetimeBits: true, streamSessionStartedAt: true, isLive: true },
     });
     if (!channel) return reply.code(404).send({ error: "no_channel" });
@@ -474,8 +482,8 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
     "/api/queue/enabled",
     { preHandler: [requireSession, requireCsrf] },
     async (req, reply) => {
-      const channel = await prisma.channel.findUnique({
-        where: { twitchUserId: req.session!.twitchUserId },
+      const channel = await prisma.channel.findFirst({
+        where: channelScope(req.session!, req.query),
         select: { id: true },
       });
       if (!channel) return reply.code(404).send({ error: "no_channel" });
@@ -502,8 +510,8 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
     "/api/messages/:id/skip",
     { preHandler: [requireSession, requireCsrf] },
     async (req, reply) => {
-      const channel = await prisma.channel.findUnique({
-        where: { twitchUserId: req.session!.twitchUserId },
+      const channel = await prisma.channel.findFirst({
+        where: channelScope(req.session!, req.query),
         select: { id: true },
       });
       if (!channel) return reply.code(404).send({ error: "no_channel" });
@@ -534,8 +542,8 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
     "/api/messages/:id/replay",
     { preHandler: [requireSession, requireCsrf] },
     async (req, reply) => {
-      const channel = await prisma.channel.findUnique({
-        where: { twitchUserId: req.session!.twitchUserId },
+      const channel = await prisma.channel.findFirst({
+        where: channelScope(req.session!, req.query),
         select: { id: true },
       });
       if (!channel) return reply.code(404).send({ error: "no_channel" });
@@ -650,6 +658,22 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
       return { replayed: true, regenerating, priority };
     },
   );
+
+  /**
+   * Admin-only: every installed channel, so the dashboard can offer a switcher.
+   * Public-ish profile fields only — no tokens, no viewer data, no message text.
+   */
+  app.get("/api/admin/channels", { preHandler: requireSession }, async (req, reply) => {
+    if (!req.session!.isAdmin) return reply.code(403).send({ error: "admin_only" });
+    const channels = await prisma.channel.findMany({
+      orderBy: [{ isLive: "desc" }, { login: "asc" }],
+      select: {
+        id: true, login: true, displayName: true, status: true,
+        isLive: true, profileImageUrl: true, lastEventAt: true,
+      },
+    });
+    return { channels };
+  });
 
   /** Admin-only: every cached voice, including the hidden ones. */
   app.get("/api/voices/policy", { preHandler: requireSession }, async (req, reply) => {

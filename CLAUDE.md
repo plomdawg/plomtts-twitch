@@ -87,6 +87,17 @@ and nothing can be claimed, so the URL grants only the ability to watch what the
 saying out loud. Note `/widget/:login` also matches `/widget/widget.js`, so the route hands
 anything containing a dot to the static handler (Twitch logins cannot contain one).
 
+**Dashboard scope is a where-clause, and an admin can override it.** Every dashboard route
+resolves "whose channel is this" through `channelScope()` in `routes/scope.ts` — normally the
+caller's own channel, but an admin (`ADMIN_TWITCH_LOGINS`) may pass `?channel=<login>` to get
+another channel's view, which is how you test end to end with someone else's stream. It is real
+impersonation, not a read-only peek: Test, Pause, Skip and Replay all act on their broadcast, so
+the SPA (`web/src/api.ts` holds the selector for *all* fetches) shows a permanent banner while it
+is active. A non-admin sending the param gets a 403 from the instance-level `guardChannelScope`
+hook rather than a silent fallback to their own data. New dashboard routes must use
+`findFirst({ where: channelScope(...) })` — never `findUnique` on the session's `twitchUserId`,
+which is what made the dashboard untestable in the first place.
+
 **Twitch ingestion is EventSub over an outbound WebSocket**, not a webhook: `channel.bits.use`
 needs the broadcaster's user token either way, so a public callback would buy nothing while
 costing an unauthenticated POST endpoint, HMAC verification, a replay window and a dedup table.

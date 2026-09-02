@@ -13,6 +13,7 @@ import {
   SCOPES,
 } from "../twitch/api.js";
 import { createSession, destroySession, requireCsrf } from "../plugins/session.js";
+import { channelScope, requestedLogin } from "./scope.js";
 
 const STATE_TTL_MS = 10 * 60_000;
 
@@ -145,8 +146,14 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
     if (!req.session) {
       return { authenticated: false, twitchConfigured: isTwitchConfigured() };
     }
-    const channel = await prisma.channel.findUnique({
-      where: { twitchUserId: req.session.twitchUserId },
+    // Honours the admin `?channel=` override so the whole SPA — header, avatar,
+    // widget URL — shows the channel being viewed rather than a mix of both.
+    // Null unless an admin is looking at a channel other than their own.
+    const requested = requestedLogin(req.query);
+    const viewingAs =
+      requested && req.session.isAdmin && requested !== req.session.login ? requested : null;
+    const channel = await prisma.channel.findFirst({
+      where: channelScope(req.session, req.query),
       select: { id: true, login: true, displayName: true, status: true, profileImageUrl: true },
     });
     return {
@@ -154,6 +161,11 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
       twitchConfigured: true,
       user: req.session,
       channel,
+      // Set only while an admin is looking at someone else's dashboard. The SPA
+      // turns it into a permanent banner, because every control on the page
+      // then acts on a stream that is not theirs — and it distinguishes "that
+      // channel has never signed in" from the caller's own pending state.
+      viewingAs,
       // Present so the SPA can echo it in X-CSRF-Token.
       csrfToken: req.cookies["ttv_csrf"] ?? null,
     };

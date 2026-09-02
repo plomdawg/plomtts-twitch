@@ -5,9 +5,52 @@ function csrf(): string {
   return m ? decodeURIComponent(m[1]!) : "";
 }
 
+/**
+ * Admin-only "look at someone else's dashboard".
+ *
+ * Held here rather than threaded through props so that EVERY call picks it up —
+ * a panel that fetched a bare path would otherwise read the admin's own channel
+ * while the page around it showed a friend's, which is the worst possible
+ * failure mode for a page whose buttons talk on a live stream.
+ *
+ * Survives reloads on purpose (switching channels reloads the page to drop all
+ * the per-channel state), and the server echoes it back in `Me.viewingAs` so a
+ * stale value can be detected and dropped instead of 403ing forever.
+ */
+const VIEW_AS_KEY = "ttv_view_as";
+
+function readStored(): string | null {
+  try {
+    return localStorage.getItem(VIEW_AS_KEY);
+  } catch {
+    return null; // private mode / storage disabled — just don't persist
+  }
+}
+
+let viewAs: string | null = readStored();
+
+export function viewingAs(): string | null {
+  return viewAs;
+}
+
+export function setViewingAs(login: string | null): void {
+  viewAs = login;
+  try {
+    if (login) localStorage.setItem(VIEW_AS_KEY, login);
+    else localStorage.removeItem(VIEW_AS_KEY);
+  } catch {
+    /* not persisted; still applies for this page's lifetime */
+  }
+}
+
+function scoped(path: string): string {
+  if (!viewAs) return path;
+  return `${path}${path.includes("?") ? "&" : "?"}channel=${encodeURIComponent(viewAs)}`;
+}
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const method = init?.method ?? "GET";
-  const res = await fetch(path, {
+  const res = await fetch(scoped(path), {
     ...init,
     credentials: "same-origin",
     headers: {
@@ -37,6 +80,19 @@ export interface Me {
     status: string;
     profileImageUrl: string | null;
   } | null;
+  /** Login of the channel being viewed, when an admin is viewing someone else's. */
+  viewingAs?: string | null;
+}
+
+/** One row of the admin channel switcher (`GET /api/admin/channels`). */
+export interface AdminChannel {
+  id: string;
+  login: string;
+  displayName: string;
+  status: string;
+  isLive: boolean;
+  profileImageUrl: string | null;
+  lastEventAt: string | null;
 }
 
 export interface Voice {

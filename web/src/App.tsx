@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type Me, type Voice, type Status, type QueueItem, type WidgetPresence, type Stats, type PreviewState, type BitsMode, type BitsRule } from "./api";
+import { api, setViewingAs, viewingAs, type AdminChannel, type Me, type Voice, type Status, type QueueItem, type WidgetPresence, type Stats, type PreviewState, type BitsMode, type BitsRule } from "./api";
 import { WidgetPanel, TestPanel, QueuePanel, HistoryPanel, QueueControls, BitsPanel, OverlayPanel, ThresholdPanel, RANDOM_VOICE } from "./panels";
 
 const CHEER_EXAMPLE = "cheer100 Kratos: hey it's me, kratos";
@@ -8,10 +8,35 @@ export default function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [voices, setVoices] = useState<Voice[]>([]);
   const [status, setStatus] = useState<Status | null>(null);
+  // Null until the admin list has answered, so the bar never claims "nobody
+  // else has signed in" while the fetch is still in flight.
+  const [channels, setChannels] = useState<AdminChannel[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
-    api<Me>("/api/auth/me").then(setMe).catch((e) => setErr(String(e.message)));
+    api<Me>("/api/auth/me")
+      .then((m) => {
+        /**
+         * Drop an override the server did not confirm.
+         *
+         * `viewingAs` is echoed back by /api/auth/me, so a stored selector that
+         * no longer applies — a different user signed in on this browser, admin
+         * was removed from ADMIN_TWITCH_LOGINS — clears itself instead of
+         * 403ing every poll for the rest of time.
+         */
+        if (viewingAs() && !m.viewingAs) {
+          setViewingAs(null);
+          location.reload();
+          return;
+        }
+        setMe(m);
+        if (m.user?.isAdmin) {
+          api<{ channels: AdminChannel[] }>("/api/admin/channels")
+            .then((r) => setChannels(r.channels))
+            .catch(() => {});
+        }
+      })
+      .catch((e) => setErr(String(e.message)));
     api<{ voices: Voice[] }>("/api/voices").then((r) => setVoices(r.voices)).catch(() => {});
     const tick = () => api<Status>("/api/status").then(setStatus).catch(() => {});
     tick();
@@ -22,16 +47,127 @@ export default function App() {
   if (err) return <Shell><Panel tone="danger">Couldn’t reach the API: {err}</Panel></Shell>;
   if (!me) return <Shell><div className="text-muted">Loading…</div></Shell>;
 
+  /**
+   * A full reload, not a re-render: the dashboard holds a channel's worth of
+   * state (queue, history, bits rule, overlay scale, in-flight polls) and
+   * carrying any of it across a switch would show one channel's numbers under
+   * another channel's name.
+   */
+  const switchTo = (login: string | null) => {
+    setViewingAs(login);
+    location.reload();
+  };
+
   return (
     <Shell me={me} status={status}>
+      {me.authenticated && me.user!.isAdmin && (
+        <AdminChannelBar me={me} channels={channels} onSwitch={switchTo} />
+      )}
       {!me.authenticated ? (
         <Landing configured={me.twitchConfigured} voices={voices} />
       ) : !me.channel ? (
-        <Pending login={me.user!.login} />
+        me.viewingAs ? (
+          <Panel tone="danger" className="max-w-xl space-y-2">
+            <h2 className="text-lg font-semibold">No such channel</h2>
+            <p className="text-sm leading-relaxed text-muted">
+              Nothing is installed for{" "}
+              <span className="font-mono text-ink">{me.viewingAs}</span>. They have to sign in
+              with Twitch here once before there is a dashboard to look at.
+            </p>
+          </Panel>
+        ) : (
+          <Pending login={me.user!.login} />
+        )
       ) : (
         <Dashboard me={me} voices={voices} status={status} />
       )}
     </Shell>
+  );
+}
+
+/**
+ * Admin channel switcher.
+ *
+ * Every control below this bar acts on the selected channel for real — Test
+ * speaks on their stream, Pause stops their queue — so while an override is
+ * active this renders as a loud banner rather than a quiet dropdown. It is the
+ * only affordance that says whose dashboard you are looking at once the header
+ * avatar and name have switched too.
+ */
+function AdminChannelBar({
+  me,
+  channels,
+  onSwitch,
+}: {
+  me: Me;
+  channels: AdminChannel[] | null;
+  onSwitch: (login: string | null) => void;
+}) {
+  const own = me.user!.login;
+  const active = me.viewingAs ?? null;
+  const others = (channels ?? []).filter((c) => c.login !== own);
+  const viewed = (channels ?? []).find((c) => c.login === active);
+
+  const picker = (
+    <select
+      aria-label="Dashboard to view"
+      value={active ?? ""}
+      onChange={(e) => onSwitch(e.target.value || null)}
+      className="rounded-lg border border-line bg-bg px-3 py-2 text-sm outline-none focus:border-accent/60"
+    >
+      <option value="">My channel ({own})</option>
+      {others.map((c) => (
+        <option key={c.id} value={c.login}>
+          {c.displayName} ({c.login}){c.isLive ? " • live" : ""}
+        </option>
+      ))}
+      {/* An override can outlive its row (channel pruned, login renamed); keep
+          it selectable so the dropdown still reflects the actual scope. */}
+      {active && !viewed && <option value={active}>{active}</option>}
+    </select>
+  );
+
+  if (!active) {
+    return (
+      <div className="mb-6 flex flex-wrap items-center gap-3 rounded-2xl border border-line bg-card px-4 py-3">
+        <span className="rounded-md border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] uppercase tracking-[0.12em] text-accent">
+          admin
+        </span>
+        <span className="text-sm text-muted">
+          {channels === null
+            ? "Loading channels…"
+            : others.length > 0
+              ? "View another channel’s dashboard to test with them."
+              : "No other channels have signed in here yet."}
+        </span>
+        <div className="ml-auto">{picker}</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mb-6 space-y-3 rounded-2xl border border-warn/40 bg-warn/10 px-4 py-3.5">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="rounded-md border border-warn/50 bg-warn/15 px-2 py-0.5 text-[11px] uppercase tracking-[0.12em] text-warn">
+          viewing as admin
+        </span>
+        <span className="text-sm leading-relaxed">
+          This is{" "}
+          <strong className="font-semibold">{viewed?.displayName ?? active}</strong>
+          ’s dashboard. Test, Pause, Skip and Replay all act on{" "}
+          <strong className="font-semibold">their</strong> stream.
+        </span>
+        <div className="ml-auto flex items-center gap-2">
+          {picker}
+          <button
+            onClick={() => onSwitch(null)}
+            className="rounded-lg border border-line px-2.5 py-2 text-xs text-muted transition hover:border-accent/50 hover:text-ink"
+          >
+            Back to mine
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 
