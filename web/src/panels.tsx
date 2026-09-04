@@ -512,26 +512,28 @@ function Row({
       <span className={`mt-0.5 shrink-0 rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide ${STATUS_TONE[m.status] ?? "border-line text-muted"}`}>
         {m.status.toLowerCase()}
       </span>
+      {/* The same face the overlay puts on stream, at a size that reads at a
+          glance rather than needing the id underneath it. Voiceless rows (a
+          message rejected before parsing picked one) get an empty frame so the
+          column stays aligned down a mixed list. */}
+      {m.voiceId ? (
+        <img
+          src={voiceAvatarUrl(m.voiceId)}
+          alt=""
+          loading="lazy"
+          title={m.voiceId}
+          className="size-11 shrink-0 rounded-lg object-cover ring-1 ring-line"
+        />
+      ) : (
+        <div className="size-11 shrink-0 rounded-lg border border-dashed border-line" />
+      )}
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs text-muted">
           <span className="font-medium text-ink">
             {m.isAnonymous ? "Anonymous" : (m.requesterDisplayName ?? "—")}
           </span>
           {m.bits > 0 && <span className="font-medium text-accent">{m.bits.toLocaleString()} bits</span>}
-          {m.voiceId && (
-            /* The same face the overlay puts on stream, so a row is
-               recognisable without reading the id. The avatar stands in for the
-               "·" separator the other fields use. */
-            <span className="flex min-w-0 items-center gap-1 self-center">
-              <img
-                src={voiceAvatarUrl(m.voiceId)}
-                alt=""
-                loading="lazy"
-                className="size-4 shrink-0 rounded object-cover ring-1 ring-line"
-              />
-              <span className="truncate">{m.voiceId}</span>
-            </span>
-          )}
+          {m.voiceId && <span className="truncate">· {m.voiceId}</span>}
           {m.durationSec ? <span>· {m.durationSec.toFixed(1)}s</span> : null}
           {m.truncated && <span className="text-warn">· truncated</span>}
           {m.rejectionReason && <span className="text-danger">· {m.rejectionReason}</span>}
