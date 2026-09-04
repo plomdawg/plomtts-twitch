@@ -81,6 +81,19 @@ export function messageAudioUrl(id: string): string {
   return scoped(`/api/messages/${encodeURIComponent(id)}/audio.mp3`);
 }
 
+/**
+ * A voice's avatar, as served by our own proxy.
+ *
+ * NOT scoped(): the avatar route is channel-agnostic, so appending ?channel=
+ * would only bust the browser cache per viewed channel for identical bytes.
+ * Derived from the id rather than read off the /api/voices list so a row whose
+ * voice has since been hidden or removed upstream still renders — the proxy
+ * answers every id with an image, falling back to a monogram.
+ */
+export function voiceAvatarUrl(voiceId: string): string {
+  return `/api/voices/${encodeURIComponent(voiceId)}/avatar`;
+}
+
 export interface Me {
   authenticated: boolean;
   twitchConfigured: boolean;

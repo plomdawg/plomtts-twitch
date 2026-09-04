@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, messageAudioUrl, type Voice, type QueueItem, type Stats, type WidgetPresence, type PreviewState, type BitsMode, type BitsRule } from "./api";
+import { api, messageAudioUrl, voiceAvatarUrl, type Voice, type QueueItem, type Stats, type WidgetPresence, type PreviewState, type BitsMode, type BitsRule } from "./api";
 
 /* ── Widget URL ─────────────────────────────────────────────── */
 
@@ -518,7 +518,20 @@ function Row({
             {m.isAnonymous ? "Anonymous" : (m.requesterDisplayName ?? "—")}
           </span>
           {m.bits > 0 && <span className="font-medium text-accent">{m.bits.toLocaleString()} bits</span>}
-          {m.voiceId && <span className="truncate">· {m.voiceId}</span>}
+          {m.voiceId && (
+            /* The same face the overlay puts on stream, so a row is
+               recognisable without reading the id. The avatar stands in for the
+               "·" separator the other fields use. */
+            <span className="flex min-w-0 items-center gap-1 self-center">
+              <img
+                src={voiceAvatarUrl(m.voiceId)}
+                alt=""
+                loading="lazy"
+                className="size-4 shrink-0 rounded object-cover ring-1 ring-line"
+              />
+              <span className="truncate">{m.voiceId}</span>
+            </span>
+          )}
           {m.durationSec ? <span>· {m.durationSec.toFixed(1)}s</span> : null}
           {m.truncated && <span className="text-warn">· truncated</span>}
           {m.rejectionReason && <span className="text-danger">· {m.rejectionReason}</span>}
