@@ -64,7 +64,11 @@ produced it: dashboard **Replay** plays that exact clip again — instant, no GP
 `canReuseAudio()` in `tts/store.ts`. A bad take can therefore only ever come back on the row the
 streamer clicked. When there is no clip (skipped before generation, FAILED, EXPIRED, or the asset
 was evicted) replay falls back to regenerating, and the button says **Re-queue** instead, off the
-`hasAudio` flag on queue/history rows.
+`hasAudio` flag on queue/history rows. Next to it, **Preview** plays the same clip in the
+streamer's own browser via `GET /api/messages/:id/audio.mp3` — dashboard-scoped rather than the
+widget's mediaKey route (a dashboard session carries no widget cookie, and an admin on `?channel=`
+has to reach that channel's audio). It queues nothing and broadcasts nothing, so the stream stays
+silent; it is `no-store` because the message id survives a Re-queue onto fresh bytes.
 
 **5. Timestamps are `@db.Timestamptz(3)` everywhere.** Prisma's default maps to `timestamp without
 time zone` and writes UTC, while raw SQL `now()` is local (TZ is America/Los_Angeles). Mixing them

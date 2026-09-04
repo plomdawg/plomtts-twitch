@@ -524,6 +524,56 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
   );
 
   /**
+   * Local preview: stream a message's own clip to the DASHBOARD, not to stream.
+   *
+   * Replay is "say it again on stream"; this is "let me hear it first". It
+   * touches no queue state, broadcasts nothing on the bus and never enters the
+   * plomtts gate — it is a plain read of the file this message already
+   * produced, so it costs no GPU and no viewer hears it.
+   *
+   * Keyed on the message id under `channelScope`, NOT on mediaKey like the
+   * widget route next to it: that route authorizes with the widget cookie,
+   * which a dashboard session does not carry, and an admin viewing another
+   * channel with `?channel=` has to be able to preview that channel's audio.
+   */
+  app.get<{ Params: { id: string } }>(
+    "/api/messages/:id/audio.mp3",
+    { preHandler: requireSession },
+    async (req, reply) => {
+      const channel = await prisma.channel.findFirst({
+        where: channelScope(req.session!, req.query),
+        select: { id: true },
+      });
+      if (!channel) return reply.code(404).send({ error: "no_channel" });
+
+      const msg = await prisma.message.findFirst({
+        where: { id: req.params.id, channelId: channel.id },
+        select: { redactedAt: true, audio: { select: { path: true } } },
+      });
+      if (!msg) return reply.code(404).send({ error: "not_found" });
+      // Same 410 the replay route gives: a redacted row may still have bytes on
+      // disk until the reaper runs, and "withdrawn" is not "never existed".
+      if (msg.redactedAt) return reply.code(410).send({ error: "redacted" });
+      if (!msg.audio) return reply.code(404).send({ error: "no_audio" });
+
+      const file = absPath(msg.audio.path);
+      // `hasAudio` on the row the button was drawn from only says the AudioAsset
+      // ROW exists; housekeep() can have unlinked the file since that poll.
+      if (!fs.existsSync(file)) return reply.code(404).send({ error: "audio_missing" });
+
+      return reply
+        .header("content-type", "audio/mpeg")
+        .header("content-length", fs.statSync(file).size)
+        // Deliberately weaker than the widget route's `immutable, max-age=3600`.
+        // That one is keyed on a single-use mediaKey; this one is keyed on the
+        // message id, which SURVIVES a Re-queue onto fresh bytes — cache it hard
+        // and the streamer previews the take they just replaced.
+        .header("cache-control", "private, no-store")
+        .send(fs.createReadStream(file));
+    },
+  );
+
+  /**
    * Replay: put a finished message back at the FRONT of the queue.
    *
    * If this message's own clip is still on disk, replay reuses it: straight to

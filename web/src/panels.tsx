@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type Voice, type QueueItem, type Stats, type WidgetPresence, type PreviewState, type BitsMode, type BitsRule } from "./api";
+import { api, messageAudioUrl, type Voice, type QueueItem, type Stats, type WidgetPresence, type PreviewState, type BitsMode, type BitsRule } from "./api";
 
 /* ── Widget URL ─────────────────────────────────────────────── */
 
@@ -404,6 +404,91 @@ export function QueueControls({
   );
 }
 
+/**
+ * Only one preview may sound at a time, tracked module-side rather than in
+ * React state because it has to reach ACROSS rows: two clips overlapping in a
+ * streamer's headphones is indistinguishable from the double-audio bug the
+ * server-driven player exists to prevent.
+ */
+let activePreview: { stop: () => void } | null = null;
+
+/**
+ * Play this message's clip in the streamer's own browser. Nothing is queued,
+ * nothing is broadcast, no widget hears it — the stream-facing sibling is
+ * Replay, one button over.
+ */
+function PreviewButton({ id }: { id: string }) {
+  const [state, setState] = useState<"idle" | "playing" | "error">("idle");
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  /** Stable identity for the module-level registry; `.stop` is re-pointed at
+   *  the current render's closure each time playback starts. */
+  const holder = useRef<{ stop: () => void }>({ stop: () => {} });
+
+  function stop(): void {
+    const a = audioRef.current;
+    audioRef.current = null;
+    if (a) {
+      a.pause();
+      // Pausing alone leaves the element holding the response open; dropping the
+      // src is what actually releases it.
+      a.removeAttribute("src");
+      a.load();
+    }
+    if (activePreview === holder.current) activePreview = null;
+    setState("idle");
+  }
+
+  // Rows are remounted on every poll-driven list change and on a channel
+  // switch. Without this the element outlives its button and keeps playing with
+  // nothing left on screen to stop it.
+  useEffect(() => () => { holder.current.stop(); }, []);
+
+  function play(): void {
+    activePreview?.stop();
+    const a = new Audio(messageAudioUrl(id));
+    a.onended = stop;
+    a.onerror = () => {
+      audioRef.current = null;
+      if (activePreview === holder.current) activePreview = null;
+      setState("error");
+    };
+    audioRef.current = a;
+    holder.current.stop = stop;
+    activePreview = holder.current;
+    setState("playing");
+    // Autoplay policy: a real click satisfies it, so a rejection here means the
+    // clip is gone (evicted between the poll and the click) rather than blocked.
+    a.play().catch(() => {
+      audioRef.current = null;
+      if (activePreview === holder.current) activePreview = null;
+      setState("error");
+    });
+  }
+
+  const playing = state === "playing";
+  return (
+    <button
+      onClick={() => (playing ? stop() : play())}
+      title={
+        state === "error"
+          ? "Could not play — the clip may have been cleaned up. Click to retry."
+          : playing
+            ? "Stop the preview"
+            : "Play it here, in this browser only — the stream hears nothing"
+      }
+      className={`rounded-lg border px-2 py-1 text-[11px] transition ${
+        state === "error"
+          ? "border-danger/50 text-danger"
+          : playing
+            ? "border-accent/50 text-ink"
+            : "border-line text-muted hover:border-accent/50 hover:text-ink"
+      }`}
+    >
+      {playing ? "Stop" : state === "error" ? "Retry" : "Preview"}
+    </button>
+  );
+}
+
 function Row({
   m, onSkip, onReplay, busyId,
 }: {
@@ -441,6 +526,9 @@ function Row({
         <p className="mt-0.5 break-words text-sm">{m.text || <span className="italic text-muted">(redacted)</span>}</p>
       </div>
       <div className="flex shrink-0 gap-1">
+        {/* Drawn off the same `hasAudio` flag as the Replay/Re-queue label: no
+            clip on disk means there is nothing to preview either. */}
+        {cached && m.text && <PreviewButton id={m.id} />}
         {onReplay && replayable && m.text && (
           <button
             onClick={() => onReplay(m.id)}

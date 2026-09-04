@@ -69,6 +69,18 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+/**
+ * URL for a message's own clip, played by the dashboard in this browser only.
+ *
+ * Goes through `scoped()` like every other call so an admin viewing another
+ * channel previews THAT channel's audio rather than 404ing on their own.
+ * Returned as a URL, not fetched: it feeds an <audio> element, which streams it
+ * itself and sends the session cookie because the request is same-origin.
+ */
+export function messageAudioUrl(id: string): string {
+  return scoped(`/api/messages/${encodeURIComponent(id)}/audio.mp3`);
+}
+
 export interface Me {
   authenticated: boolean;
   twitchConfigured: boolean;
