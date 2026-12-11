@@ -480,7 +480,14 @@ function Dashboard({
         )}
         <div>
           <h1 className="text-xl font-semibold tracking-tight">{ch.displayName}</h1>
-          <div className="text-xs text-muted">twitch.tv/{ch.login}</div>
+          <a
+            href={`https://twitch.tv/${ch.login}`}
+            className="text-xs text-muted hover:underline"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            twitch.tv/{ch.login}
+          </a>
         </div>
         <div className="ml-auto flex items-center gap-2">
           {stats?.isLive && (
