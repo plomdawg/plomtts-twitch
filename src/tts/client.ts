@@ -65,9 +65,9 @@ export async function generate(text: string, voiceId: string): Promise<Generated
 }
 
 /**
- * Readiness probe. Hits Fish Audio S2 directly, NOT plomtts: plomtts's /health
+ * Readiness probe. Hits the OmniVoice worker directly, NOT plomtts: plomtts's /health
  * is a hardcoded {"status":"ok"} that cannot fail, and it is itself blocked by
- * any in-flight generation. Fish is a separate process with its own event loop,
+ * any in-flight generation. The worker is a separate process with its own event loop,
  * so it answers honestly even while the GPU is busy.
  */
 export async function probeBackend(timeoutMs = 2_000): Promise<boolean> {

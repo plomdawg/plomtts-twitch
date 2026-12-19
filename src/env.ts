@@ -28,14 +28,14 @@ const Env = z.object({
   METRICS_HOST: z.string().default("0.0.0.0"),
 
   // ── plomtts ──
-  PLOMTTS_URL: z.string().url().default("http://192.168.8.175:8420"),
+  PLOMTTS_URL: z.string().url().default("http://127.0.0.1:8420"),
   /**
    * The REAL readiness probe. plomtts /health is a hardcoded {"status":"ok"}
    * AND is itself blocked by any in-flight /tts (its handlers call blocking
-   * urllib/ffmpeg on the event loop). Fish Audio S2 is a separate process with
-   * its own loop, so this answers even while the GPU is busy. Never probe 8420.
+   * urllib/ffmpeg on the event loop). The OmniVoice worker is a separate process
+   * with its own loop, so this answers even while the GPU is busy. Never probe 8420.
    */
-  FISH_HEALTH_URL: z.string().url().default("http://192.168.8.175:8082/v1/health"),
+  FISH_HEALTH_URL: z.string().url().default("http://127.0.0.1:8080/health"),
 
   TTS_TIMEOUT_MS: z.coerce.number().int().default(120_000),
   /// Sleep after every generation so HA voice / the Discord bots get a slot.

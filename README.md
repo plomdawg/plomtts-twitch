@@ -8,7 +8,7 @@ skip/replay.
 cheer100 Kratos: hello chat
 ```
 
-Speech comes from [plomtts](https://github.com/plomdawg/plomtts) (Fish Audio S2).
+Speech comes from [plomtts](https://github.com/plomdawg/plomtts) (OmniVoice worker — plomtts's default backend).
 
 > Bits go to the streamer directly through Twitch — this service handles no money. "Cost" is just
 > a minimum-bits threshold.
@@ -53,6 +53,10 @@ cp .env.example .env      # DATABASE_URL at minimum
 npx prisma migrate dev
 npm run dev
 ```
+
+The `PLOMTTS_URL` and `FISH_HEALTH_URL` defaults point at `127.0.0.1`, which only works when the
+app runs on the same host as plomtts. From a bridge-mode container (no `extra_hosts`) that address
+is the container itself — override them with `host.docker.internal` or the host's LAN IP.
 
 ```bash
 npm run typecheck

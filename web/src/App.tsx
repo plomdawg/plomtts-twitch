@@ -228,7 +228,7 @@ function Shell({
 function Logo() {
   return (
     <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-accent to-accentdim shadow-[0_6px_18px_-6px] shadow-accent/70">
-      <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="white" strokeWidth="2.2" strokeLinecap="round">
+      <svg viewBox="0 0 24 24" className="size-5 text-on-accent" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
         <path d="M6 9v6M10 5v14M14 8v8M18 11v2" />
       </svg>
     </div>
@@ -240,7 +240,7 @@ function BackendPill({ ready }: { ready: boolean }) {
     <span
       title={
         ready
-          ? "Fish Audio S2 is warm and answering"
+          ? "OmniVoice is warm and answering"
           : "Voice engine cold — first generation takes ~5 minutes while it warms up"
       }
       className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] ${
@@ -281,7 +281,7 @@ function Landing({ configured, voices }: { configured: boolean; voices: Voice[] 
         <h1 className="max-w-2xl text-3xl font-semibold leading-[1.15] tracking-tight sm:text-4xl">
           Your chat cheers.
           <br />
-          <span className="bg-gradient-to-r from-accent to-[#b79cff] bg-clip-text text-transparent">
+          <span className="bg-gradient-to-r from-accent to-accentlight bg-clip-text text-transparent">
             Your stream talks back.
           </span>
         </h1>
@@ -297,7 +297,7 @@ function Landing({ configured, voices }: { configured: boolean; voices: Voice[] 
           {configured ? (
             <a
               href="/api/auth/twitch/login"
-              className="inline-flex items-center gap-2.5 rounded-xl bg-[#9146FF] px-5 py-3 text-[15px] font-semibold text-white transition hover:brightness-110"
+              className="inline-flex items-center gap-2.5 rounded-xl bg-twitch px-5 py-3 text-[15px] font-semibold text-on-accent transition hover:brightness-110"
             >
               <svg viewBox="0 0 24 24" className="size-5" fill="currentColor">
                 <path d="M4.3 0 1 3.3v17.4h5.7V24l3.3-3.3h4.7L21 14.4V0H4.3zm14.7 13.4-3.3 3.3h-5.7L7 19.7v-3H3.3V1.7H19v11.7zM15.4 5.7v6h-2v-6h2zm-5 0v6h-2v-6h2z" />

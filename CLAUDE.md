@@ -2,7 +2,7 @@
 
 Twitch **bits → TTS**. A viewer cheers `cheer100 Kratos: hello chat`; the message is spoken on
 stream through an OBS browser source with an on-screen card. Backed by
-[plomtts](https://github.com/plomdawg/plomtts) (Fish Audio S2) on the author's homelab.
+[plomtts](https://github.com/plomdawg/plomtts) (OmniVoice worker — plomtts's default backend) on the author's homelab.
 
 **This repo is PUBLIC. The deploy config and all secrets live in a separate private repo.**
 
@@ -46,10 +46,10 @@ and deadlocks silently (the message sits in GENERATING forever with no error and
 
 **2. Never probe `plomtts /health`.** It is a hardcoded `{"status":"ok"}` that cannot fail, *and*
 probing it hangs behind anyone's in-flight generation — up to ~5 min on a GPU cold start. The real
-readiness probe is Fish Audio S2's own endpoint (`FISH_HEALTH_URL`, port 8082), a separate process
+readiness probe is the OmniVoice worker's own endpoint (`FISH_HEALTH_URL`, port 8080), a separate process
 with its own loop. plomtts health is otherwise inferred passively from real traffic.
 
-**3. Short text makes LONGER audio.** Fish S2 has no stop cue without terminal punctuation, so it
+**3. Short text makes LONGER audio.** The plomtts TTS backend has no stop cue without terminal punctuation, so it
 runs on and echoes the reference speaker: `"hi"` → 47s, `"hi."` → 0.5s. `tts/prompt.ts` appends a
 period to the PROMPT only (stored text stays what the viewer typed). `tts/duration.ts` is the
 backstop — anything beyond `chars/7 + 1.5s` is discarded and retried. Measure duration from a

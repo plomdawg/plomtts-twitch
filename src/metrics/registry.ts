@@ -31,7 +31,7 @@ export const HTTP_BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5
  *   13, 21   a couple of sentences
  *   34, 55   straddles the "long / multi-voice ≈ 45s" mode
  *   90, 150  the "contended by HA voice or the Discord bot" band
- *   300      the Fish Audio S2 cold start (~5 min) — a dedicated boundary makes
+ *   300      the OmniVoice worker cold start (~5 min) — a dedicated boundary makes
  *            increase(le=300) - increase(le=150) an exact cold-start counter
  *   600      pathological; past this the client timeout should have fired
  */
@@ -146,7 +146,7 @@ export const ttsConsecutiveFailures = new Gauge({
 
 export const backendReady = new Gauge({
   name: "plomtts_twitch_backend_ready",
-  help: "1 when Fish Audio S2 /v1/health answers; 0 while cold-starting",
+  help: "1 when the OmniVoice worker /health answers; 0 while cold-starting",
   registers: [registry],
 });
 

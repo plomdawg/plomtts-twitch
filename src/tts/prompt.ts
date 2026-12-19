@@ -1,5 +1,5 @@
 /**
- * Prepare text for Fish Audio S2.
+ * Prepare text for the plomtts TTS backend.
  *
  * Without terminal punctuation the model has no stop cue and runs on, echoing
  * the reference speaker for tens of seconds. Measured on the live backend with

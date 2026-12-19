@@ -187,7 +187,7 @@ export default async function dashboardRoutes(app: FastifyInstance): Promise<voi
       prisma.voice.count({ where: { available: true, hidden: false } }),
     ]);
     return {
-      backend, // Fish Audio S2 readiness — NOT plomtts /health, which is a static lie
+      backend, // OmniVoice worker readiness — NOT plomtts /health, which is a static lie
       voices: { total: voiceCount, selectable },
       politenessGapMs: gate.currentGapMs,
       version: env.APP_VERSION,

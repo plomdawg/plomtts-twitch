@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { expectedMaxSeconds } from "../../src/tts/duration.js";
 
 /**
- * Measured against the live plomtts + Fish Audio S2 with the Kratos voice.
+ * Measured against the live plomtts and its TTS backend with the Kratos voice.
  * Note the inversion: SHORTER input produced LONGER audio, because the model
  * runs on and echoes the reference speaker instead of stopping.
  */

@@ -1,7 +1,7 @@
 /**
  * Upper bound on plausible speech length for a piece of text.
  *
- * Fish Audio S2 "runs on" with very short prompts: instead of stopping it keeps
+ * The plomtts TTS backend "runs on" with very short prompts: instead of stopping it keeps
  * generating and echoes the reference speaker, so the OUTPUT GETS LONGER AS THE
  * INPUT GETS SHORTER. Measured against the live server with the Kratos voice:
  *

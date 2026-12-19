@@ -151,7 +151,7 @@ async function processOne(msg: Claimed): Promise<void> {
     /**
      * Validate BEFORE storing.
      *
-     * Fish S2 runs on with short prompts and emits a long clip that echoes the
+     * The plomtts TTS backend runs on with short prompts and emits a long clip that echoes the
      * reference speaker. Storing first would cache that garbage under the
      * content hash, so every future cheer of the same text — and every replay —
      * would serve it forever without ever calling the model again. That is

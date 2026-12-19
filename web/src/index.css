@@ -11,10 +11,14 @@
   --color-accent: #7c4dff;
   --color-accentdim: #5c35c0;
   --color-ink: #e0e0ee;
-  --color-muted: #6b6b88;
+  --color-muted: #9a9ab0;
   --color-danger: #ef5350;
   --color-ok: #3ddc97;
   --color-warn: #ffb547;
+  --color-on-accent: #fff;
+  --color-accent-hover: #8d60ff;
+  --color-accentlight: #b79cff;
+  --color-twitch: #9146FF;
 }
 
 html {

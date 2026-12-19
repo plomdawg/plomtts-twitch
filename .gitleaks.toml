@@ -21,9 +21,16 @@ description = "plomtts-twitch widget token"
 regex = '''wgt_[0-9A-HJKMNP-TV-Z]{26}'''
 tags = ["widget", "secret"]
 
+[[rules]]
+id = "rfc1918-private-ip"
+description = "RFC1918 private IP address — LAN addresses are homelab internals and must not leak into this public repo"
+regex = '''\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b'''
+tags = ["privacy", "lan"]
+
 [allowlist]
 description = "Documentation placeholders and example files"
 paths = ['''\.env\.example$''', '''(^|/)README\.md$''', '''(^|/)docs/''']
+commits = ['''815fa3eb04b785d5620be46166a2fae820f2877a''']
 regexes = [
   '''wgt_7F3QK8ZM2XVB0NRDT94YHCJP6A''',
   '''(?i)(your|example|placeholder|changeme|xxx+|\.\.\.)''',

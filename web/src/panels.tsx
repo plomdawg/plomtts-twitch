@@ -68,8 +68,8 @@ export function CopyButton({ value, label = "Copy" }: { value: string; label?: s
     state === "ok"
       ? "bg-ok text-bg"
       : state === "fail"
-        ? "bg-danger text-white"
-        : "bg-accent text-white hover:brightness-110";
+        ? "bg-danger text-on-accent"
+        : "bg-accent text-on-accent hover:bg-accent-hover";
 
   return (
     <button
@@ -350,7 +350,7 @@ export function TestPanel({
         <button
           onClick={send}
           disabled={busy || !text.trim() || voices.length === 0}
-          className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white transition hover:brightness-110 disabled:opacity-40"
+          className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-on-accent transition hover:bg-accent-hover disabled:opacity-40"
         >
           {busy ? "…" : "Speak"}
         </button>
@@ -687,7 +687,7 @@ export function ThresholdPanel({ initial, onSaved }: { initial: BitsRule; onSave
         <button
           onClick={save}
           disabled={busy || !valid || !dirty}
-          className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white transition hover:brightness-110 disabled:opacity-40"
+          className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-on-accent transition hover:bg-accent-hover disabled:opacity-40"
         >
           {busy ? "…" : "Save"}
         </button>
