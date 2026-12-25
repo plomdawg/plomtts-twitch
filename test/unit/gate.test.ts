@@ -60,6 +60,36 @@ describe("plomtts gate", () => {
     expect(result).toBe("done");
   });
 
+  it("REGRESSION: a failing dedupe with no awaiting caller leaves no unhandled rejection in the map", async () => {
+    // The stored in-flight promise used to be the raw rejecting promise. A
+    // caller that forgot to catch (fire-and-forget) would turn a failed
+    // avatar fetch into an unhandled rejection — fatal to the process.
+    const unhandled: unknown[] = [];
+    const on = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", on);
+    try {
+      void gate.dedupe("fail-key", async () => {
+        throw new Error("boom");
+      });
+      void gate.dedupe("fail-key"); // coalesced onto the same rejecting promise
+      await tick(20);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.removeListener("unhandledRejection", on);
+    }
+  });
+
+  it("a failing dedupe still rejects for awaiting callers (avatars.ts backoff depends on catching it)", async () => {
+    // The fix must not swallow the rejection: avatars.ts catches it to set
+    // its failedAt backoff. Swallowing here would silently retry a dead
+    // avatar endpoint on every request.
+    await expect(
+      gate.dedupe("fail-key-2", async () => {
+        throw new Error("boom");
+      }),
+    ).rejects.toThrow("boom");
+  });
+
   it("politeness gap grows under contention and decays when responsive", async () => {
     const base = gate.currentGapMs;
     gate.observe(60_000); // way over TTS_CONTENTION_MS

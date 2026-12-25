@@ -5,7 +5,7 @@ import { refreshToken } from "./api.js";
 import { recordEvent } from "../analytics/events.js";
 import { notify } from "../alerts/notify.js";
 
-const inflight = new Map<string, Promise<string>>();
+const inflight = new Map<string, Promise<string | null>>();
 
 /**
  * Return a valid broadcaster access token, refreshing when it is close to
@@ -62,11 +62,16 @@ export async function getBroadcasterToken(channelId: string): Promise<string | n
       }
       throw err;
     }
-  })().finally(() => inflight.delete(channelId));
+  })()
+    .catch((err) => {
+      logger.error({ err, channelId }, "could not obtain broadcaster token");
+      return null;
+    })
+    .finally(() => inflight.delete(channelId));
 
+  // Store the catch-attached promise: a concurrent caller must inherit the
+  // degraded `null`, not the raw rejection (eventsub awaits this fire-and-
+  // forget, and an unhandled rejection kills the process).
   inflight.set(channelId, p);
-  return p.catch((err) => {
-    logger.error({ err, channelId }, "could not obtain broadcaster token");
-    return null;
-  });
+  return p;
 }

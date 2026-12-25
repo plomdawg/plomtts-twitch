@@ -57,6 +57,12 @@ class PlomttsGate {
       }
     }).finally(() => this.inflight.delete(key));
 
+    // The map must never hold an unhandled rejection: a caller that forgets
+    // to catch would take the whole process down. Attach a no-op handler to
+    // the stored promise — but return the ORIGINAL p, because callers (the
+    // avatars.ts backoff) rely on catching the failure.
+    p.catch(() => undefined);
+
     this.inflight.set(key, p);
     return p;
   }
